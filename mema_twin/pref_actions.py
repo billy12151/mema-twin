@@ -588,8 +588,14 @@ def _action_status(data: dict) -> dict:
     # version 供 owner 对照 active 版本识别旧清单；IR-1#3：version≠active 时
     # outdated=true 显式标注「清单属旧版」，并发替换错位不用人眼比对）
     cull_list = []
-    active_ver_by_code = {r["work_type"]: r["version"] for r in rows
-                          if r["status"] == "active"}
+    active_ver_by_code = {}
+    for r in rows:
+        if r["status"] == "active":
+            # IR-4 COS-5：TEXT 腐化行归一 None（不参与 outdated 判定）
+            try:
+                active_ver_by_code[r["work_type"]] = int(r["version"])
+            except (TypeError, ValueError):
+                pass
     for key, raw in sorted(flow.list_meta("cull_suggest:").items()):
         try:
             cull_rec = json.loads(raw)
@@ -598,12 +604,18 @@ def _action_status(data: dict) -> dict:
         if not isinstance(cull_rec, dict) or not cull_rec.get("items"):
             continue
         _cull_code = key[len("cull_suggest:"):]
+        # IR-4 COS-5：两侧版本号 int 归一——TEXT 腐化行会字符串≠整数误判 outdated
+        _cull_ver = cull_rec.get("version")
+        try:
+            _cull_ver_i = int(_cull_ver) if _cull_ver is not None else None
+        except (TypeError, ValueError):
+            _cull_ver_i = None
         cull_list.append({"work_type": _cull_code,
                           "at": cull_rec.get("at"),
-                          "version": cull_rec.get("version"),
-                          "outdated": bool(cull_rec.get("version") is not None
+                          "version": _cull_ver,
+                          "outdated": bool(_cull_ver_i is not None
                                            and active_ver_by_code.get(_cull_code)
-                                           != cull_rec.get("version")),
+                                           != _cull_ver_i),
                           "items": cull_rec.get("items")})
     if cull_list:
         out["cull_suggestions"] = cull_list

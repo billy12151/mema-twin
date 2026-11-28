@@ -228,8 +228,10 @@ def _persona_stale_notice(code: str | None, version) -> dict:
     voided = rec.get("voided") if isinstance(rec, dict) else None
     if not voided:
         return {}
+    # mirror 降级等 version=None 场景不渲染 vNone（IR-4 COS-5）
+    ver_txt = f"v{version} " if version is not None else ""
     return {"persona_stale_notice": (
-        f"persona v{version} 尚含已作废条款（voided: {voided}）待重编——"
+        f"persona {ver_txt}尚含已作废条款（voided: {voided}）待重编——"
         "对应条款不得视为有效，以未编译增补与用户当前指示为准")}
 
 
@@ -990,9 +992,10 @@ def _action_task_revise(data: dict) -> dict:
     # v0.7.6 WS2：copied 时落盘审计件（头注+父稿正文）——此前沿袭稿在行记与
     # 文件面都与真稿不可分；planning 行带 deliverable_path 是显式接受的副作用
     # （task_submit 后被正常交付稿覆盖），task_submit 行为不变。
-    # 落盘失败降级警告不击穿（IR-2 BUG-2：照 task_submit 同函数 OSEness 先例
-    # ——正文已在库，文件只是审计镜像；此前无捕获会让 revise 在半成品态炸出
-    # internal_error）
+    # 落盘失败降级警告不击穿（IR-2 BUG-2 + IR-4 BUG-2：照 task_submit 同函数
+    # 先例接 (OSError, sqlite3.Error)——write_deliverable_file 尾部
+    # set_deliverable_path 是 DB 写，锁错误抛 sqlite3.Error；正文已在库，
+    # 文件只是审计镜像；此前无捕获会让 revise 在半成品态炸出 internal_error）
     _file_warn: str | None = None
     if not deliverable:
         _reason_head = (revision_reason or "")[:80]
@@ -1001,7 +1004,7 @@ def _action_task_revise(data: dict) -> dict:
                 int(child["id"]),
                 f"<!-- deliverable_copied: true（沿袭父稿 task #{tid}；"
                 f"reason: {_reason_head}） -->\n\n{record.get('deliverable_md') or ''}")
-        except OSError as e:
+        except (OSError, sqlite3.Error) as e:
             _file_warn = f"沿袭稿落盘失败（审计件缺，正文已在库）: {e}"
     # 计划深拷贝（v3.3 ③）：修订=返工重走，未完结步骤带入子任务
     copy_conn = db.connect()

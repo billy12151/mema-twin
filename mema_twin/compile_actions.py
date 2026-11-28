@@ -528,26 +528,38 @@ def _action_submit(data: dict) -> dict:
                             "hint": _REJECT_HINT}
         # v0.7.6 WS3a：落版前回查正文 src（素材在途期 void 场景：旧素材含已
         # void 条款）——新稿仍引用已作废条款时 scheduled 拒（作废条款不得随新稿
-        # 落版永久常驻、全信号链失明）；交互式不拦，落版后保留 stale 并警告
+        # 落版永久常驻、全信号链失明）；交互式不拦，落版后保留 stale 并警告。
+        # ensure_schema 前置（IR-4 BUG-1 回归：interactive 路径此前无人建
+        # twin_meta 表，fresh 库首次人工 submit 必炸 no such table）
+        flow.ensure_schema()
         _voided_src: list[int] = []
+        _stale_unreadable = False
         stale_raw = flow.get_meta(f"persona_stale:{code}")
         if stale_raw:
             try:
                 _stale_rec = json.loads(stale_raw)
             except (ValueError, TypeError):
-                _stale_rec = {}
-            _voided = (set(_stale_rec.get("voided") or [])
-                       if isinstance(_stale_rec, dict) else set())
-            _voided_src = sorted(store.extract_src_ids(prompt_md) & _voided)
-        if _voided_src and origin == "scheduled":
-            _bump_nightly_reject(code, "voided_src_residue")
+                _stale_rec = None
+            if not isinstance(_stale_rec, dict):
+                # IR-4 BUG-3：脏 meta 不得当清白——解析失败=无法验证作废条款
+                # 已剔除，保守走拒/保留分支（其余读面脏值当空是显示面，这里
+                # 是防线面，语义必须从严）
+                _stale_unreadable = True
+            else:
+                _voided = set(_stale_rec.get("voided") or [])
+                _voided_src = sorted(store.extract_src_ids(prompt_md) & _voided)
+        if (_voided_src or _stale_unreadable) and origin == "scheduled":
+            _check = "voided_src_residue" if _voided_src else "stale_meta_corrupt"
+            _detail = (f"新稿正文仍引用已作废证据 {_voided_src} 的 src 标注"
+                       "（素材在途期作废场景）——落版会把作废条款带回 active；"
+                       "按素材包「已作废条款」节剔除后次晚重试"
+                       if _voided_src else
+                       "persona_stale 记录损坏无法解析——无法验证作废条款已剔除，"
+                       "保守拒绝；人工 compile 核对后重试")
+            _bump_nightly_reject(code, _check)
             return {"ok": False, "error": "validation_failed", "origin": "scheduled",
                     "work_type": code,
-                    "violations": [{"check": "voided_src_residue",
-                                    "detail": (f"新稿正文仍引用已作废证据 {_voided_src} 的"
-                                               " src 标注（素材在途期作废场景）——落版会把"
-                                               "作废条款带回 active；按素材包「已作废条款」"
-                                               "节剔除后次晚重试")}],
+                    "violations": [{"check": _check, "detail": _detail}],
                     "reason": "夜间落版未过验证门：正文引用已作废条款",
                     "hint": _REJECT_HINT}
         rec = store.create_version(conn, code,
@@ -596,6 +608,11 @@ def _action_submit(data: dict) -> dict:
             "[验证门:src标注已作废] 新稿仍引用已作废证据 "
             f"{_voided_src} 的 src 标注——persona_stale 保留（本版未真正剔除"
             "作废条款，夜间/人工需再重编）")
+    elif _stale_unreadable:
+        # IR-4 BUG-3：脏 meta 保守保留重编信号，不静默清除
+        rec.setdefault("warnings", []).append(
+            "[验证门:stale记录损坏] persona_stale 记录无法解析（腐化）——保守保留"
+            "重编信号未验证剔除，请人工核对（twin(action=\"status\") 看 persona_stale）")
     elif flow.get_meta(f"persona_stale:{code}") is not None:
         flow.delete_meta(f"persona_stale:{code}")  # 作废条款已被本版吸收剔除
     # v0.7.6 WS3b：晨报建议作废清单落库（缺席=保留现存清单）

@@ -309,6 +309,76 @@ def test_persona_stale_notice_on_unchanged_shortcut():
     assert f"voided: [{mid}]" in r["persona_stale_notice"]  # 短路分支不吞警示
 
 
+# ---- IR-4 回归 ----
+
+def test_extract_src_ids_nested_and_tilde_fences():
+    """IR-4 GAP-4：嵌套围栏（4 反引号包 3 反引号）与波浪围栏同样剥除。"""
+    text = ("规则 <!-- src: 101 -->\n````markdown\n外层\n```md\n内层 <!-- src: 777 -->\n```\n"
+            "外层尾 <!-- src: 778 -->\n````\n收尾 <!-- src: 102 -->")
+    assert store.extract_src_ids(text) == {101, 102}
+    assert store.extract_src_ids("~~~\n<!-- src: 888 -->\n~~~") == set()
+    assert store.extract_src_ids("~~~md\n<!-- src: 888 -->") == set()  # 未闭合波浪栏
+
+
+def test_submit_on_fresh_db_without_meta_table():
+    """IR-4 BUG-1 回归：twin_meta 表不存在（fresh 库真实态）时交互式 submit
+    不得炸 no such table——conftest 预建表掩盖过此回归，这里显式拆表复现。"""
+    ev = _t("write", {"content": "偏好甲", "work_type": "周报", "audience": "高层",
+                      "purpose": "同步"})
+    conn = db.connect()
+    conn.execute("DROP TABLE IF EXISTS twin_meta")
+    conn.commit()
+    conn.close()
+    flow._schema_ready.clear()  # 让下一次 ensure_schema 真正重建
+    r = _t("submit", {"work_type": "work_report",
+                      "prompt_md": f"# 整体风格\n- 规则 <!-- src: {ev['memory_id']} -->",
+                      "source_memory_ids": [ev["memory_id"]]})
+    assert r["ok"], r  # 旧行号 compile_actions.py:533 在此 OperationalError
+
+
+def test_revise_copied_file_db_error_degrades(monkeypatch):
+    """IR-4 BUG-2 回归：set_deliverable_path 的 DB 错误（sqlite3.Error）同样
+    降级警告不击穿——只接 OSError 曾让锁错误仍炸 internal_error。"""
+    ev = _make_persona_with_evidence()  # noqa: F841（占位稳定库态）
+    tid = _submitted_task("父稿正文")
+
+    def boom(*args, **kwargs):
+        import sqlite3 as _s
+        raise _s.OperationalError("database is locked")
+
+    monkeypatch.setattr(flow, "write_deliverable_file", boom)
+    r = _t("task_revise", {"task_id": tid, "revision_reason": "说明要改"})
+    assert r["ok"] is True
+    assert any("落盘失败" in w for w in r.get("warnings", []))
+    assert r["deliverable_copied"] is True
+
+
+def test_corrupt_stale_meta_conservative():
+    """IR-4 BUG-3 回归：persona_stale meta 脏 JSON 时——scheduled 拒（无法验证）、
+    交互式保留 stale + 警告，都不静默清除。"""
+    evs = _cull_fixtures()
+    flow.set_meta("persona_stale:work_report", "{corrupt json!!")
+    r = _t("submit", {"work_type": "work_report",
+                      "prompt_md": f"# 整体风格\n- 规则 <!-- src: {evs[0]} --> "
+                                   "<!-- src: 777 -->",
+                      "source_memory_ids": evs, "origin": "scheduled"})
+    assert r["ok"] is False and r["violations"][0]["check"] == "stale_meta_corrupt"
+    assert flow.get_meta("persona_stale:work_report") == "{corrupt json!!"  # 未被清
+    r2 = _t("submit", {"work_type": "work_report",
+                       "prompt_md": f"# 整体风格\n- 规则 <!-- src: {evs[0]} --> "
+                                    "<!-- src: 777 -->",
+                       "source_memory_ids": evs})
+    assert r2["ok"] is True
+    assert any("stale记录损坏" in w for w in r2.get("warnings", []))
+    assert flow.get_meta("persona_stale:work_report") is not None  # 保守保留
+    # 干净稿同样不清脏 meta（解析失败≠验证通过）
+    r3 = _t("submit", {"work_type": "work_report",
+                       "prompt_md": "# 整体风格\n- 干净规则",
+                       "source_memory_ids": evs})
+    assert r3["ok"] is True
+    assert flow.get_meta("persona_stale:work_report") is not None
+
+
 # ---- WS9 ----
 
 def test_zero_evidence_pointer_carries_structure_draft():

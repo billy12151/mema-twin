@@ -28,6 +28,7 @@ jingleAI《优化清单》（2026-11-28）评审落地（实施方案 v3.2，经
 ### Internal
 
 - task_start 建档指引频控改通道化实现（`suppress_static_note(channel=…)`），pref_actions 专用死代码移除，conftest 清理走 `reset_static_notes()`；SKILL「对齐服务端」戳新增防回归测试（随 bump 强制跟随）；scan.py backlog 信号消费 templates 预算常量（over_budget 桶随伪类型前缀分档，dom- 类扩展时随行）。
+- 实施评审两轮（IR-1/2/3 对账+挖 bug+文档测试 → IR-4 对抗）直接修：WS9 文档两处补齐、素材包头注补回 v{n}、cull `outdated` 标注、`extract_src_ids` 代码围栏剥除（含嵌套/波浪栏，行扫描口径）、revise 落盘降级接 `(OSError, sqlite3.Error)`、6a 三处报错补全局 id 句、**fresh 库 submit 缺 ensure_schema 的阻断级回归修复**（interactive 路径补 `flow.ensure_schema()`）、persona_stale 脏 JSON 保守处理（scheduled 拒/交互式保留，不静默清除）、`persona_stale_notice` vNone 消除。691 测试绿（653 基线 + 38）。
 
 ## [0.7.2] — 2026-11-28
 

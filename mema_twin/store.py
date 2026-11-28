@@ -94,17 +94,39 @@ def _version_int(v) -> int | None:
 
 
 _SRC_TAG_RE = re.compile(r"<!--\s*src:\s*([\d\s,;，、]+)\s*-->")
-_FENCE_RE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
+_FENCE_LINE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def _strip_fenced_blocks(text: str) -> str:
+    """按行剥离 fenced code block（IR-4 GAP-4：嵌套围栏/波浪栏 regex 会漏剥）。
+    CommonMark 口径：开/闭栏=行首 ≤3 空格后 ≥3 个同字符反引号或波浪线，闭栏
+    长度须 ≥ 开栏；开栏整行剔除（info string 可含示例），栏内行全丢。"""
+    kept: list[str] = []
+    fence_len = 0
+    fence_char = ""
+    for ln in (text or "").splitlines():
+        m = _FENCE_LINE_RE.match(ln)
+        if m:
+            marker = m.group(1)
+            if fence_len == 0:
+                fence_len, fence_char = len(marker), marker[0]
+                continue  # 开栏行
+            if marker[0] == fence_char and len(marker) >= fence_len:
+                fence_len, fence_char = 0, ""  # 闭栏行
+                continue
+        if fence_len == 0:
+            kept.append(ln)
+    return "\n".join(kept)
 
 
 def extract_src_ids(text: str) -> set[int]:
     """抽正文 `<!-- src: N -->` 溯源标注 id 集（v0.7.6 WS3a 单点：G5 警告、
     void 跨类型传导、submit 落版回查三处共用此实现，禁两份）。多 id 逗号形态
     （生产 5/19 active 行在用，如 `<!-- src: 870, 879 -->`）按分隔符切分。
-    代码围栏（```…``` 含未闭合尾段）内属示例/历史稿引用，不参与抽取
-    （实施评审 IR-2 BUG-1：围栏内示例曾使三面同时误报——scheduled 每晚被拒
-    死循环 / stale 永不清除 / 跨类型误传导）。"""
-    body = _FENCE_RE.sub(" ", text or "")
+    代码围栏（```/~~~，含未闭合尾段与嵌套）内属示例/历史稿引用，不参与抽取
+    （IR-2 BUG-1 + IR-4 GAP-4：围栏内示例曾使三面同时误报——scheduled 每晚
+    被拒死循环 / stale 永不清除 / 跨类型误传导）。"""
+    body = _strip_fenced_blocks(text or "")
     out: set[int] = set()
     for chunk in _SRC_TAG_RE.findall(body):
         for part in re.split(r"[\s,;，、]+", chunk):
