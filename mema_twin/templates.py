@@ -305,13 +305,13 @@ def compile_prompt_material(work_type: str, work_type_zh: str,
     if current:
         v = current.get("version")
         from_mirror = bool(current.get("from_mirror")) or v is None
-        tag = "，镜像降级读取" if from_mirror else ""
-        # v0.7.6 WS4/G10：当前体积+预算前置可见——编译者据此判「预算逼近上限
-        # ≥90% 按序压缩」判据（此前素材包无体积信息，判不了）；镜像降级不渲染
-        # vNone（R2 攻击面 3.2）
+        # v0.7.6 WS4/G10：当前版本+体积+预算前置可见——编译者据此判「预算逼近
+        # 上限 ≥90% 按序压缩」并在「版本间变更」写清取代基线（v{n} 为 IR-1 对账
+        # 补回：旧节头原有版本号，勿再丢）；镜像降级不渲染 vNone（R2 攻击面 3.2）
         body = current.get("prompt_md") or ""
         limit = BUDGET_AUD_CHARS if audience_mode else BUDGET_TYPE_CHARS
-        head = (f"当前正文 {len(body)} 字符 / 预算 {limit} 字符；证据 {len(evidence)} 条"
+        head = (f"当前 v{v}，正文 {len(body)} 字符 / 预算 {limit} 字符；"
+                f"证据 {len(evidence)} 条"
                 if not from_mirror else
                 f"镜像降级读取，当前正文 {len(body)} 字符 / 预算 {limit} 字符；"
                 f"证据 {len(evidence)} 条")

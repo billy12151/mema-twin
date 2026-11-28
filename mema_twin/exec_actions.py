@@ -955,7 +955,8 @@ def _action_plan_revise(data: dict) -> dict:
                     conn.rollback()
                     return {"ok": False, "error": "invalid_input",
                             "field": "steps_update.depends_on",
-                            "reason": "必须是步骤 id 整数列表"}
+                            "reason": "必须是步骤 id 整数列表"
+                                      "（depends_on 用全局步骤 id）"}
                 conn.execute("UPDATE twin_plan_steps SET depends_on=? WHERE id=?",
                              (_dump_ids(deps), step["id"]))
             if "status" in s and str(s.get("status") or ""):
@@ -1004,7 +1005,8 @@ def _action_plan_revise(data: dict) -> dict:
                     conn.rollback()
                     return {"ok": False, "error": "invalid_input",
                             "field": "steps_add.depends_on",
-                            "reason": "必须是步骤 id 整数列表"}
+                            "reason": "必须是步骤 id 整数列表"
+                                      "（depends_on 用全局步骤 id）"}
                 cur = conn.execute(
                     "INSERT INTO twin_plan_steps"
                     "(task_id, seq, title, description, depends_on, status, created_at)"
@@ -1022,7 +1024,8 @@ def _action_plan_revise(data: dict) -> dict:
             if a["id"] in a["deps_in"]:  # 与 plan_set 同口径：自依赖打回，不静默剥除
                 conn.rollback()
                 return {"ok": False, "error": "invalid_input",
-                        "field": "steps_add.depends_on", "reason": "步骤不可依赖自身"}
+                        "field": "steps_add.depends_on",
+                        "reason": "步骤不可依赖自身（depends_on 用全局步骤 id）"}
             edges[a["id"]] = list(a["deps_in"])
         valid = set(edges)
         bad = _validate_dep_targets(edges, valid, "depends_on",

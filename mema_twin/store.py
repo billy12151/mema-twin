@@ -94,14 +94,19 @@ def _version_int(v) -> int | None:
 
 
 _SRC_TAG_RE = re.compile(r"<!--\s*src:\s*([\d\s,;，、]+)\s*-->")
+_FENCE_RE = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 
 
 def extract_src_ids(text: str) -> set[int]:
     """抽正文 `<!-- src: N -->` 溯源标注 id 集（v0.7.6 WS3a 单点：G5 警告、
     void 跨类型传导、submit 落版回查三处共用此实现，禁两份）。多 id 逗号形态
-    （生产 5/19 active 行在用，如 `<!-- src: 870, 879 -->`）按分隔符切分。"""
+    （生产 5/19 active 行在用，如 `<!-- src: 870, 879 -->`）按分隔符切分。
+    代码围栏（```…``` 含未闭合尾段）内属示例/历史稿引用，不参与抽取
+    （实施评审 IR-2 BUG-1：围栏内示例曾使三面同时误报——scheduled 每晚被拒
+    死循环 / stale 永不清除 / 跨类型误传导）。"""
+    body = _FENCE_RE.sub(" ", text or "")
     out: set[int] = set()
-    for chunk in _SRC_TAG_RE.findall(text or ""):
+    for chunk in _SRC_TAG_RE.findall(body):
         for part in re.split(r"[\s,;，、]+", chunk):
             if part.isdigit():
                 out.add(int(part))

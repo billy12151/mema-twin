@@ -989,13 +989,20 @@ def _action_task_revise(data: dict) -> dict:
     flow.supersede_open_tasks(child["id"])
     # v0.7.6 WS2：copied 时落盘审计件（头注+父稿正文）——此前沿袭稿在行记与
     # 文件面都与真稿不可分；planning 行带 deliverable_path 是显式接受的副作用
-    # （task_submit 后被正常交付稿覆盖），task_submit 行为不变
+    # （task_submit 后被正常交付稿覆盖），task_submit 行为不变。
+    # 落盘失败降级警告不击穿（IR-2 BUG-2：照 task_submit 同函数 OSEness 先例
+    # ——正文已在库，文件只是审计镜像；此前无捕获会让 revise 在半成品态炸出
+    # internal_error）
+    _file_warn: str | None = None
     if not deliverable:
         _reason_head = (revision_reason or "")[:80]
-        flow.write_deliverable_file(
-            int(child["id"]),
-            f"<!-- deliverable_copied: true（沿袭父稿 task #{tid}；"
-            f"reason: {_reason_head}） -->\n\n{record.get('deliverable_md') or ''}")
+        try:
+            flow.write_deliverable_file(
+                int(child["id"]),
+                f"<!-- deliverable_copied: true（沿袭父稿 task #{tid}；"
+                f"reason: {_reason_head}） -->\n\n{record.get('deliverable_md') or ''}")
+        except OSError as e:
+            _file_warn = f"沿袭稿落盘失败（审计件缺，正文已在库）: {e}"
     # 计划深拷贝（v3.3 ③）：修订=返工重走，未完结步骤带入子任务
     copy_conn = db.connect()
     try:
@@ -1013,6 +1020,8 @@ def _action_task_revise(data: dict) -> dict:
         # v0.7.6 WS2：沿袭回执（「声称修订」与「正文未改」当场可分）
         out["guidance"] += ("本代正文沿袭父稿未变更（deliverable_copied=true）；"
                             "要改稿请传 deliverable_md 全文。")
+    if _file_warn:
+        out.setdefault("warnings", []).append(_file_warn)
     if plan_copied["steps"]:
         out["plan_copied"] = plan_copied
         if plan_copied["deps_dropped"]:

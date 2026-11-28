@@ -398,7 +398,8 @@ def _plan_stats(conn) -> dict:
             "size_chars": len(content),
             "over_budget": len(content) > templates.BUDGET_PB_CHARS,
             "rule_count": sum(1 for ln in content.splitlines()
-                              if ln.lstrip().startswith("- ")),
+                              if ln.startswith("- ")),  # 顶层口径（IR-2 BUG-3：
+            # lstrip 会把嵌套子项也计入，系统性高估条数诱发过早压缩）
         }
     pb_rejects = []
     for key, raw in sorted(flow.list_meta("playbook_reject:").items()):
@@ -584,8 +585,11 @@ def _action_status(data: dict) -> dict:
     if stale_list:
         out["persona_stale"] = stale_list
     # v0.7.6 WS3b：晨报建议作废待裁清单（latest compile 权威；void 自动剔除条目；
-    # version 供 owner 对照 active 版本识别旧清单）
+    # version 供 owner 对照 active 版本识别旧清单；IR-1#3：version≠active 时
+    # outdated=true 显式标注「清单属旧版」，并发替换错位不用人眼比对）
     cull_list = []
+    active_ver_by_code = {r["work_type"]: r["version"] for r in rows
+                          if r["status"] == "active"}
     for key, raw in sorted(flow.list_meta("cull_suggest:").items()):
         try:
             cull_rec = json.loads(raw)
@@ -593,9 +597,13 @@ def _action_status(data: dict) -> dict:
             continue  # 脏值当空（照 persona_stale 显示守卫先例）
         if not isinstance(cull_rec, dict) or not cull_rec.get("items"):
             continue
-        cull_list.append({"work_type": key[len("cull_suggest:"):],
+        _cull_code = key[len("cull_suggest:"):]
+        cull_list.append({"work_type": _cull_code,
                           "at": cull_rec.get("at"),
                           "version": cull_rec.get("version"),
+                          "outdated": bool(cull_rec.get("version") is not None
+                                           and active_ver_by_code.get(_cull_code)
+                                           != cull_rec.get("version")),
                           "items": cull_rec.get("items")})
     if cull_list:
         out["cull_suggestions"] = cull_list

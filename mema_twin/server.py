@@ -88,11 +88,12 @@ _HELP_ENTRIES: dict[str, str] = {
               "、受众画像"
               "（audience_profiles）、需重抽象的受众（audience_stale）、条款作废待重编"
               "（persona_stale）、pending 数量（归一门待裁票据）、晨报建议作废待裁"
-              "（cull_suggestions，含 version 供对照 active 版本）、未编译统计、夜间被拒计数"
+              "（cull_suggestions；version≠active 时 outdated=true＝清单属旧版）、"
+              "未编译统计、夜间被拒计数"
               "（nightly_rejected）、进行中任务计数、执行计划统计（plan_stats："
               "任务/步骤各态/backfilled/open blocking 疑问/tool_usage/playbooks/"
               "playbook_rejected/采纳率 submitted_with_plan÷tasks_submitted——"
-              "分母 0 无读数，历史 submitted 会稀释，看增量任务；各比率字段"
+              "分母 0 无读数，历史 submitted 会稀释，看增量任务；各关键字段"
               "一句话口径在 plan_stats.notes）"
               "与调用审计统计（audit：总调用/失败/近 24h/top 动作，环形缓冲近 2 万条，"
               "MEMA_TWIN_AUDIT=0 关闭）与定时任务安装提醒。",
@@ -120,7 +121,8 @@ _HELP_ENTRIES: dict[str, str] = {
               "work_type 传 aud-{受众} 即受众画像落版（derived，不消耗证据）。"
               "可选 cull_suggestions（0.7.6，[{memory_id, reason≤200字符}]，"
               "≤50 条，id 须属本次 source_memory_ids）：晨报「建议作废」清单落库，"
-              "status 常显待裁；**缺席=保留现存清单，显式传（含空数组）才替换**。",
+              "status 常显待裁（version≠active 时 outdated=true＝清单属旧版）；"
+              "**缺席=保留现存清单，显式传（含空数组）才替换**。",
     "rollback": "回滚 persona 版本（零阻力：无确认、无警告）。work_type 必填；"
                 "version 省略回上一版本、传 n 回指定版本；不删历史（retired 可再激活），"
                 "版本号不回收（下次 submit 继续 MAX+1）。已是 active 版本时返回 "
@@ -174,7 +176,8 @@ _HELP_ENTRIES: dict[str, str] = {
                   "有在世证据→同域最成熟工种（活证据最多）persona 全文垫底 + 其余同域"
                   "候选摘要 + 降级声明（格式结构可参考、有权威来源以权威为准、内容业务"
                   "规则不适用）；零证据新工种→不注全文（同域模板口径可能不适用），只回"
-                  " fallback_pointer 指针 + fallback_persona_note（含 get 指路）。"
+                  " fallback_pointer 指针 + fallback_persona_note（含 get 指路；"
+                  "note 另含首单结构骨架引导——先出骨架请用户确认再展开，0.7.6 起）。"
                   "专属落版自动退出。"
                   "可选 have_persona_version：同一会话此前注入过同 work_type 且版本号仍在场时申报，"
                   "版本未变则不再重复注入全文，变了则重注入并附变更说明。"
@@ -234,7 +237,7 @@ _HELP_ENTRIES: dict[str, str] = {
                   "可选 reason 记录关闭缘由；"
                   "关闭时未闭环步骤自动按 closed 跳过。",
     "task_recent": "最近任务列表。参数 limit（默认 10）。不回交付稿正文"
-                   "（0.7.6 指针化）：行内 deliverable_chars + 取稿指引，"
+                   "（0.7.6 指针化）：行内 deliverable_chars；响应附取稿指引，"
                    "全文走 task_get(task_id=…)。",
     "task_get": "取单个任务全量。task_id。",
     "todo": "会话 todo 读写（plan-mode 同款语义：整体替换，至多一条 in_progress）。"

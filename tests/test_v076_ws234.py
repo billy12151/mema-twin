@@ -18,6 +18,22 @@ def _t(action, data=None):
     return server._twin_impl(action, data)
 
 
+def _make_persona_with_evidence(client=None):
+    """落一版含 src 标注的 active persona，返回证据 id（6e/3a 测试共用）。"""
+    data = {"content": "偏好一", "work_type": "周报", "audience": "高层",
+            "purpose": "同步"}
+    if client:
+        data["client"] = client
+    ev = _t("write", data)
+    mid = ev["memory_id"]
+    _t("compile", {"work_type": "work_report"})
+    sub = _t("submit", {"work_type": "work_report",
+                        "prompt_md": f"# 整体风格\n- 规则 <!-- src: {mid} -->",
+                        "source_memory_ids": [mid]})
+    assert sub["ok"], sub
+    return mid
+
+
 def _submitted_task(deliverable="父稿正文"):
     t = _t("task_start", {"brief": "b", "work_type": "周报", "audience": "高层",
                           "purpose": "同步"})
@@ -202,15 +218,16 @@ def test_over_budget_backlog_signal():
 # ---- WS4 ----
 
 def test_material_volume_line_and_rules_sync():
+    old_md = "# 旧版\n- 旧规则"
     conn = db.connect()
-    store.create_version(conn, "work_report", "# 旧版\n- 旧规则", [], "test")
+    store.create_version(conn, "work_report", old_md, [], "test")
     conn.close()
     _t("write", {"content": "证据甲", "work_type": "周报", "audience": "高层",
                  "purpose": "同步"})
     mat = _t("compile", {"work_type": "work_report"})
-    text = mat["material"] if isinstance(mat, dict) and "material" in mat else mat
     text = mat["material"] if isinstance(mat, dict) else str(mat)
-    assert "当前正文" in text and "/ 预算 10000 字符" in text
+    assert "当前 v1，正文 " in text  # IR-1#2：版本号须在场（取代基线可见）
+    assert f"正文 {len(old_md)} 字符 / 预算 10000 字符" in text  # X=实际值
     assert "vNone" not in text  # 镜像降级分支不渲染空版本号
     joined_t = "\n".join(templates._TYPE_RULES)
     joined_a = "\n".join(templates._AUDIENCE_RULES)
@@ -218,6 +235,78 @@ def test_material_volume_line_and_rules_sync():
         assert "①同源合并" in joined and "③示例与具体值外置" in joined
         assert "cull_suggestions" in joined
         assert "简练优先" in joined and "禁止为省字符牺牲可执行性" in joined  # 既有断言子串
+
+
+def test_extract_src_ids_ignores_fenced_examples():
+    """IR-2 BUG-1：代码围栏内的示例标注不参与溯源抽取（三面共用）。"""
+    text = ("规则 <!-- src: 101 -->\n```markdown\n示例 <!-- src: 777 -->\n```")
+    assert store.extract_src_ids(text) == {101}
+    # 未闭合围栏（打开后直到文末都算围栏内）
+    assert store.extract_src_ids("前文 <!-- src: 101 -->\n```\n<!-- src: 999 -->") == {101}
+    assert store.extract_src_ids("```\n<!-- src: 999 -->\n```") == set()
+
+
+def test_cull_outdated_flag_when_version_mismatch():
+    evs = _cull_fixtures()
+    _t("submit", {"work_type": "work_report",
+                  "prompt_md": f"# 整体风格\n- 规则 <!-- src: {evs[0]} -->",
+                  "source_memory_ids": evs,
+                  "cull_suggestions": [{"memory_id": evs[1], "reason": "被覆盖"}]})
+    # 并发错位模拟：清单落库后又落了一版 → version≠active → outdated=true
+    _t("submit", {"work_type": "work_report",
+                  "prompt_md": "# 整体风格\n- 再规则", "source_memory_ids": evs})
+    st = _t("status", {})
+    cull = next(c for c in st["cull_suggestions"] if c["work_type"] == "work_report")
+    assert cull["outdated"] is True
+    # 新清单落版 → outdated=false
+    _t("submit", {"work_type": "work_report",
+                  "prompt_md": "# 整体风格\n- 三规则", "source_memory_ids": evs,
+                  "cull_suggestions": [{"memory_id": evs[1], "reason": "被覆盖"}]})
+    st2 = _t("status", {})
+    cull2 = next(c for c in st2["cull_suggestions"] if c["work_type"] == "work_report")
+    assert cull2["outdated"] is False
+
+
+def test_playbook_over_budget_true_and_type_branch_key():
+    big = "- 条目\n" * 1300  # 6500 字符 > 6000
+    conn = db.connect()
+    conn.execute(
+        "INSERT INTO twin_playbooks (key, version, content_md, status, created_at)"
+        " VALUES ('work_report', 1, ?, 'active', ?)", (big, db.now_iso()))
+    conn.commit()
+    conn.close()
+    st = _t("status", {})
+    assert st["plan_stats"]["playbooks"]["work_report"]["over_budget"] is True
+    # 本类型命中分支：playbook_key=code，note 不含 global 称谓
+    r = _t("task_start", {"brief": "b", "work_type": "周报", "audience": "高层",
+                          "purpose": "同步"})
+    assert r["playbook_key"] == "work_report"
+    assert "global 通用" not in r["playbook_note"]
+
+
+def test_governance_skill_and_notice_wording_markers():
+    """IR-3 T2/T3/T4：治理 SKILL marker + 消化路文案防回退。"""
+    from pathlib import Path
+    root = db.PROJECT_ROOT
+    gov = (root / "skill-governance" / "SKILL.md").read_text(encoding="utf-8")
+    assert "cull_suggestions" in gov          # WS3b-5 marker
+    assert "同源合并" in gov                  # WS4-3 marker
+    assert "夜编无法自愈" in gov              # WS3c 消化路
+    assert "夜编无法自愈" in scan.SCAN_NOTICE_NOTE
+    assert "夜编无法自愈" in scan.AGENT_INSTRUCTION
+    spec_text = json.dumps(scan.SCHEDULED_TASKS_SPEC, ensure_ascii=False)
+    assert "夜编无法自愈" in spec_text and "cull_suggestions" in spec_text
+
+
+def test_persona_stale_notice_on_unchanged_shortcut():
+    """IR-3 T6：unchanged 申报短路分支同样带 stale 警示（void 后申报宿主不知情面）。"""
+    mid = _make_persona_with_evidence()
+    cur = store.get_active(db.connect(), "work_report")["version"]
+    _t("void", {"memory_id": mid})
+    r = _t("task_start", {"brief": "b", "work_type": "周报", "audience": "高层",
+                          "purpose": "同步", "have_persona_version": cur})
+    assert r.get("persona_unchanged") is True
+    assert f"voided: [{mid}]" in r["persona_stale_notice"]  # 短路分支不吞警示
 
 
 # ---- WS9 ----
