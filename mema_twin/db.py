@@ -264,7 +264,22 @@ def _migrate(conn: sqlite3.Connection, key: str) -> None:
         task_cols = {r["name"] for r in conn.execute("PRAGMA table_info(twin_tasks)")}
         for col in ("outcome", "available_tools"):
             if col not in task_cols:
-                conn.execute(f"ALTER TABLE twin_tasks ADD COLUMN {col} TEXT")
+                try:
+                    conn.execute(f"ALTER TABLE twin_tasks ADD COLUMN {col} TEXT")
+                except sqlite3.OperationalError as e:
+                    # 首连竞窗（WS-A 补历史漏网：twin_evidence/pending_values 两环
+                    # 有 duplicate-column 吞异常，此环此前没有——两进程并发首连
+                    # 迁移，后到者撞列已在，吞掉即可）
+                    if "duplicate column" not in str(e).lower():
+                        raise
+        # v0.7.6 WS2：revise 沿袭标记列（沿用上方 duplicate-column 守卫）
+        if "deliverable_copied" not in task_cols:
+            try:
+                conn.execute("ALTER TABLE twin_tasks ADD COLUMN deliverable_copied"
+                             " INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e).lower():
+                    raise
     ev_cols = {r["name"] for r in conn.execute("PRAGMA table_info(twin_evidence)")}
     for col, ddl in (("content", "TEXT NOT NULL DEFAULT ''"),
                      ("tags", "TEXT NOT NULL DEFAULT '[]'"),

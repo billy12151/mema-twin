@@ -368,11 +368,11 @@ def _find_cycle(edges: dict[int, list[int]]) -> list[int] | None:
 
 
 def _validate_dep_targets(edges: dict[int, list[int]], valid: set[int],
-                          label: str) -> dict | None:
+                          label: str, hint: str = "") -> dict | None:
     bad = sorted({d for ds in edges.values() for d in ds if d not in valid})
     if bad:
         return {"ok": False, "error": "invalid_input",
-                "reason": f"{label} 引用了不存在的步骤 id: {bad}"}
+                "reason": f"{label} 引用了不存在的步骤 id: {bad}{hint}"}
     cycle = _find_cycle(edges)
     if cycle:
         return {"ok": False, "error": "invalid_input",
@@ -1025,7 +1025,10 @@ def _action_plan_revise(data: dict) -> dict:
                         "field": "steps_add.depends_on", "reason": "步骤不可依赖自身"}
             edges[a["id"]] = list(a["deps_in"])
         valid = set(edges)
-        bad = _validate_dep_targets(edges, valid, "depends_on")
+        bad = _validate_dep_targets(edges, valid, "depends_on",
+                                    # v0.7.6 6a/N3：plan_set 的序号口径在此不通用
+                                    "（depends_on 用全局步骤 id，见计划响应 "
+                                    "steps[].id；plan_set 入参的序号口径在此不通用）")
         if bad:
             conn.rollback()
             return bad

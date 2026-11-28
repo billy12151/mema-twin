@@ -22,22 +22,34 @@ _COMPILE_BUDGET_CHARS = 60000
 
 # S6（v0.6.1）：静态指引 note 同 client 第二次起省略——指引非契约，且素材包
 # 内嵌同句（templates.py compile_playbook_material / compile_prompt_material），
-# 抑制后信息不丢。compile 与 task_evaluate 共用同一 set。容量帽防脏 client 灌爆。
-_COMPILE_NOTE_SHOWN: set[str] = set()
-_COMPILE_NOTE_CAP = 4096
+# 抑制后信息不丢。容量帽防脏 client 灌爆。
+# v0.7.6 N2 通道化：compile / task_evaluate / task_start guidance 三通道各自
+# 独立 set——曾共用一套 set，任一通道先行会吞掉其他通道的**首次**指引
+# （运行时复现：compile 先行 → task_start 首次建档 guidance 被吞，违反
+# SKILL「首次建档仍带 guidance」承诺；0.6.9 已立过「task_start 不可复用
+# compile 共用 set」原则但当时只改了码表 note）。
+_STATIC_NOTE_SHOWN: dict[str, set[str]] = {}
+_STATIC_NOTE_CAP = 4096
 
 
-def suppress_static_note(client: str | None, note: str) -> str | None:
-    """同 client 第二次起返回 None（省略 note 键）；首次返回原文本。
+def suppress_static_note(client: str | None, note: str,
+                         channel: str = "compile") -> str | None:
+    """同 client+channel 第二次起返回 None（省略 note 键）；首次返回原文本。
     键含租户前缀（多租户形态同宿主跨租户不串扰——R2 险-3）。"""
     from . import tenant as _tenant
     key = f"{_tenant.current_tenant() or ''}:{client or ''}"
-    if key in _COMPILE_NOTE_SHOWN:
+    shown = _STATIC_NOTE_SHOWN.setdefault(channel, set())
+    if key in shown:
         return None
-    if len(_COMPILE_NOTE_SHOWN) >= _COMPILE_NOTE_CAP:
-        _COMPILE_NOTE_SHOWN.clear()
-    _COMPILE_NOTE_SHOWN.add(key)
+    if len(shown) >= _STATIC_NOTE_CAP:
+        shown.clear()
+    shown.add(key)
     return note
+
+
+def reset_static_notes() -> None:
+    """测试辅助：清全部通道的静态指引频控态。"""
+    _STATIC_NOTE_SHOWN.clear()
 
 
 def _compile_budget() -> tuple[int, str | None]:
@@ -124,7 +136,9 @@ def _action_compile(data: dict) -> dict:
         if aud is not None:
             if not store._is_known_audience(conn, aud):
                 return {"ok": False, "error": "invalid_input", "field": "work_type",
-                        "reason": f"unknown audience code: {aud!r}"}
+                        "reason": (f"unknown audience code: {aud!r}"
+                                   "（合法受众码先 twin(action=\"taxonomy\", "
+                                   "data={{\"kind\": \"audience\"}}) 查）")}
             code = wt
         else:
             code = store.resolve_work_type_code(conn, wt)
@@ -330,6 +344,15 @@ def _gate_check(conn, code: str, prompt_md: str,
         warnings.append(_render_violation({
             "check": "tool_clause_soft",
             "detail": _format_tool_hits(soft)}))
+    # v0.7.6 WS3a G5：正文 src 标注须 ⊆ 申报 source_ids——跨类型引用或漏申报
+    # 会让 void 永远触发不了本类型重编（生产实锤 v25 引 comm_copy 证据
+    # 1018/1019）。只警告不拦（两 origin 同；可能为正文引文，人工核对）。
+    extra_src = sorted(store.extract_src_ids(prompt_md) - set(source_ids))
+    if extra_src:
+        warnings.append(
+            "[验证门:src标注未申报] 正文 src 标注含未申报来源 "
+            f"{extra_src}——跨类型引用或漏申报；void 这些 id 不会触发本类型"
+            "重编（可能为正文引文，请人工核对来源申报）")
     return violations, warnings
 
 
@@ -408,7 +431,9 @@ def _action_submit(data: dict) -> dict:
             # 受众画像伪类型（AR-1/AR-6）：不走 work_type 枚举，校验受众段
             if not store._is_known_audience(conn, aud):
                 return {"ok": False, "error": "invalid_input", "field": "work_type",
-                        "reason": f"unknown audience code: {aud!r}"}
+                        "reason": (f"unknown audience code: {aud!r}"
+                                   "（合法受众码先 twin(action=\"taxonomy\", "
+                                   "data={{\"kind\": \"audience\"}}) 查）")}
             code = str(data["work_type"])
         else:
             code = store.resolve_work_type_code(conn, str(data["work_type"]))
@@ -444,6 +469,30 @@ def _action_submit(data: dict) -> dict:
         if extra:
             # 交互式：多余 id 剔除后落版（保留会让基座旁路永久放行空转）
             source_ids = [i for i in deduped if i not in set(extra)]
+        # v0.7.6 WS3b：晨报建议作废清单（缺席=保留现存，显式传才替换；id 须属
+        # 本次申报集——建议只能针对本版实际审阅过的证据）
+        cull_raw = data.get("cull_suggestions")
+        cull_items: list[dict] | None = None
+        if cull_raw is not None:
+            if (not isinstance(cull_raw, list) or len(cull_raw) > 50
+                    or any(not isinstance(x, dict)
+                           or isinstance(x.get("memory_id"), bool)
+                           or not isinstance(x.get("memory_id"), int)
+                           or not str(x.get("reason") or "").strip()
+                           or len(str(x.get("reason")).strip()) > 200
+                           for x in cull_raw)):
+                return {"ok": False, "error": "invalid_input",
+                        "field": "cull_suggestions",
+                        "reason": "需是 [{memory_id:int, reason≤200字符}] 数组（≤50 条）"}
+            _cull_bad = sorted({int(x["memory_id"]) for x in cull_raw}
+                               - set(source_ids))
+            if _cull_bad:
+                return {"ok": False, "error": "invalid_input",
+                        "field": "cull_suggestions",
+                        "reason": ("memory_id 不在本次 source_memory_ids 内"
+                                   "（建议只能针对本版申报过的证据）: "
+                                   f"{_cull_bad}")}
+            cull_items = cull_raw
         # v0.3.7 验证门（瘦身版）：G1/G2 拦 scheduled；G3/G4 只警告；空转阻尼
         violations, gate_warnings = _gate_check(conn, code, prompt_md, source_ids)
         if origin == "scheduled":
@@ -477,6 +526,30 @@ def _action_submit(data: dict) -> dict:
                             "reason": ("提交的 source_memory_ids 未包含任何 active 版"
                                        "未吸收的新证据（疑似编译会话漏列），拒绝空转落版"),
                             "hint": _REJECT_HINT}
+        # v0.7.6 WS3a：落版前回查正文 src（素材在途期 void 场景：旧素材含已
+        # void 条款）——新稿仍引用已作废条款时 scheduled 拒（作废条款不得随新稿
+        # 落版永久常驻、全信号链失明）；交互式不拦，落版后保留 stale 并警告
+        _voided_src: list[int] = []
+        stale_raw = flow.get_meta(f"persona_stale:{code}")
+        if stale_raw:
+            try:
+                _stale_rec = json.loads(stale_raw)
+            except (ValueError, TypeError):
+                _stale_rec = {}
+            _voided = (set(_stale_rec.get("voided") or [])
+                       if isinstance(_stale_rec, dict) else set())
+            _voided_src = sorted(store.extract_src_ids(prompt_md) & _voided)
+        if _voided_src and origin == "scheduled":
+            _bump_nightly_reject(code, "voided_src_residue")
+            return {"ok": False, "error": "validation_failed", "origin": "scheduled",
+                    "work_type": code,
+                    "violations": [{"check": "voided_src_residue",
+                                    "detail": (f"新稿正文仍引用已作废证据 {_voided_src} 的"
+                                               " src 标注（素材在途期作废场景）——落版会把"
+                                               "作废条款带回 active；按素材包「已作废条款」"
+                                               "节剔除后次晚重试")}],
+                    "reason": "夜间落版未过验证门：正文引用已作废条款",
+                    "hint": _REJECT_HINT}
         rec = store.create_version(conn, code,
                                    prompt_md,
                                    source_ids,
@@ -516,8 +589,22 @@ def _action_submit(data: dict) -> dict:
         rec.setdefault("warnings", []).extend(gate_warnings)
     _clear_nightly_reject(code)  # 成功落版（任意 origin）即清被拒计数（人工重出出口）
     flow.ensure_schema()
-    if flow.get_meta(f"persona_stale:{code}") is not None:
+    # v0.7.6 WS3a：清 stale 前回查正文 src（scheduled 残留已在落版前拒绝；
+    # 交互式残留则保留 stale 重编信号，本版未真正剔除）
+    if _voided_src:
+        rec.setdefault("warnings", []).append(
+            "[验证门:src标注已作废] 新稿仍引用已作废证据 "
+            f"{_voided_src} 的 src 标注——persona_stale 保留（本版未真正剔除"
+            "作废条款，夜间/人工需再重编）")
+    elif flow.get_meta(f"persona_stale:{code}") is not None:
         flow.delete_meta(f"persona_stale:{code}")  # 作废条款已被本版吸收剔除
+    # v0.7.6 WS3b：晨报建议作废清单落库（缺席=保留现存清单）
+    if cull_items is not None:
+        flow.set_meta(f"cull_suggest:{code}", json.dumps(
+            {"at": db.now_iso(), "version": rec["version"],
+             "items": [{"memory_id": int(x["memory_id"]),
+                        "reason": str(x["reason"]).strip()} for x in cull_items]},
+            ensure_ascii=False))
     rec["evidence_marked_compiled"] = marked
     replaced = f"取代 v{rec['supersedes']}" if rec["supersedes"] is not None else "首个版本"
     rec["session_note"] = (f"请提醒用户：v{rec['version']} 已生效（{replaced}），"
@@ -556,7 +643,9 @@ def _action_rollback(data: dict) -> dict:
             # 受众画像同样可回滚（轮1 P1-2）：夜间抽象坏了也要能一键回上一版
             if not store._is_known_audience(conn, aud):
                 return {"ok": False, "error": "invalid_input", "field": "work_type",
-                        "reason": f"unknown audience code: {aud!r}"}
+                        "reason": (f"unknown audience code: {aud!r}"
+                                   "（合法受众码先 twin(action=\"taxonomy\", "
+                                   "data={{\"kind\": \"audience\"}}) 查）")}
             code = wt
         else:
             code = store.resolve_work_type_code(conn, wt)

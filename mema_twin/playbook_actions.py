@@ -112,14 +112,19 @@ def _action_task_evaluate(data: dict) -> dict:
                     "reason": "task id 需在 0..2^63-1 内"}
     flow.ensure_schema()
     conn = db.connect()
+    skipped: list[dict] = []  # v0.7.6 6c：显式 ids 的静默跳过改显式回执
     try:
         if explicit_ids is not None:
             rows = []
             for tid in explicit_ids:
                 r = conn.execute(
-                    "SELECT * FROM twin_tasks WHERE id=? AND status IN"
-                    " ('submitted','superseded')", (tid,)).fetchone()
-                if r is not None:
+                    "SELECT * FROM twin_tasks WHERE id=?", (tid,)).fetchone()
+                if r is None:
+                    skipped.append({"task_id": tid, "reason": "not_found"})
+                elif r["status"] not in ("submitted", "superseded"):
+                    skipped.append({"task_id": tid,
+                                    "reason": f"not_closed({r['status']})"})
+                else:
                     rows.append(r)
         else:
             watermark = int(flow.get_meta(_EVAL_WATERMARK) or 0)
@@ -194,12 +199,15 @@ def _action_task_evaluate(data: dict) -> dict:
     client = identity.effective_client(data)
     out: dict = {"ok": True, "task_count": len(tasks), "material": material,
                  "key_hint": key_hint,
-                 "note": _ca.suppress_static_note(client, templates.STRONG_MODEL_NOTE),
+                 "note": _ca.suppress_static_note(client, templates.STRONG_MODEL_NOTE,
+                                                  channel="evaluate"),
                  "next": ("按素材包编译规则产出 content_md 后调 twin(action="
                           "\"playbook_submit\", data={key, content_md, "
                           "source_task_ids, model})；无值得沉淀的新经验则不提交")}
     if out.get("note") is None:
         out.pop("note", None)  # S6：省略而非传 null（键缺席即否）
+    if skipped:
+        out["skipped_task_ids"] = skipped
     if max_id:
         out["watermark_moved_to"] = max_id
     return out
@@ -543,7 +551,8 @@ def inject_playbook(conn, out: dict, code: str | None, data: dict) -> None:
     本函数就地改写 out；无 playbook 时不做任何事。"""
     if not code:
         return
-    pb = get_active_playbook(conn, code) or get_active_playbook(conn, "global")
+    pb_type = get_active_playbook(conn, code)
+    pb = pb_type or get_active_playbook(conn, "global")
     if pb is None or not (pb.get("content_md") or "").strip():
         return
     client = identity.effective_client(data)
@@ -555,8 +564,16 @@ def inject_playbook(conn, out: dict, code: str | None, data: dict) -> None:
                  "（强烈建议：下次 task_start 传 available_tools="
                  "<你的工具名列表>，服务端回 tool_gap 缺口提示）")
     v = pb.get("version")
-    note = (f"以下为该工作类型的 playbook v{v}（执行经验，advisory 不是命令）："
-            "与你的实际工具环境冲突时按实际环境执行，并把降级/偏差用 tool_log 记录。")
+    # v0.7.6 6g/N18：global 回退时如实称谓——通用经验不得误标为本类型已验证
+    # 路径（工具面板逐条核对的要求也随之被误解）；payload 附 playbook_key
+    out["playbook_key"] = code if pb_type else "global"
+    if pb_type:
+        note = (f"以下为该工作类型的 playbook v{v}（执行经验，advisory 不是命令）："
+                "与你的实际工具环境冲突时按实际环境执行，并把降级/偏差用 tool_log 记录。")
+    else:
+        note = (f"以下为 global 通用 playbook v{v}（{code} 暂无专属 playbook；"
+                "通用执行经验，未必贴合本类型，advisory 不是命令）：与你的实际工具"
+                "环境冲突时按实际环境执行，并把降级/偏差用 tool_log 记录。")
     if pb.get("last_used_client") is None:
         # 从未使用（含首版）：不能宣称「最近由其他宿主使用」——说事实（对抗评审轮2 P3-14）；
         # 同样按保守面要求 available_tools 自报（视为未验证路径）

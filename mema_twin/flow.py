@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS twin_tasks(
   revision_reason TEXT,
   loop_id INTEGER,
   outcome TEXT,
-  available_tools TEXT
+  available_tools TEXT,
+  deliverable_copied INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_twin_tasks_status ON twin_tasks(status);
 CREATE TABLE IF NOT EXISTS twin_meta(
@@ -225,7 +226,8 @@ def insert_task(*, brief: str, status: str,
                 parent_task_id: int | None = None, iteration: int = 0,
                 revision_reason: str | None = None, client: str | None = None,
                 session_todos: list[dict] | None = None,
-                available_tools: list[str] | None = None) -> dict:
+                available_tools: list[str] | None = None,
+                deliverable_copied: int = 0) -> dict:
     dims = dims or {}
 
     def code(kind: str) -> str | None:
@@ -239,8 +241,8 @@ def insert_task(*, brief: str, status: str,
             " work_type_raw, audience_raw, purpose_raw, brief, interpreted_intent,"
             " deliverable_md, todos, status, reason, client, agent_id,"
             " persona_version, created_at, parent_task_id, iteration, revision_reason,"
-            " available_tools)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " available_tools, deliverable_copied)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (code("work_type"), code("audience"), code("purpose"),
              str((dims.get("work_type") or {}).get("raw") or ""),
              str((dims.get("audience") or {}).get("raw") or ""),
@@ -253,7 +255,8 @@ def insert_task(*, brief: str, status: str,
              persona_version, db.now_iso(), parent_task_id, iteration,
              (revision_reason or "").strip() or None,
              json.dumps(available_tools, ensure_ascii=False)
-             if available_tools is not None else None),
+             if available_tools is not None else None,
+             1 if deliverable_copied else 0),
         )
         task_id = int(cur.lastrowid)
         conn.commit()

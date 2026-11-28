@@ -21,22 +21,6 @@ _CONTENT_MAX_CHARS = 8000  # 偏好正文
 # note 不受影响（幂等提示必须保留）。进程内记忆，重启重现，容量帽防灌爆。
 _WRITE_HINT_SEEN: dict[tuple[str, str], int] = {}
 _WRITE_HINT_CAP = 4096
-# v0.6.5：task_start 建档路由指引同 client 第二次起省略（S6 同型——指引非
-# 契约；同宿主重复建档时每次 330B 是纯重复税）
-_TS_GUIDANCE_SEEN: set[str] = set()
-_TS_GUIDANCE_CAP = 4096
-
-
-def _suppress_task_start_guidance(client: str) -> bool:
-    """True=本次省略 guidance（同 client 已提示过）。"""
-    key = f"{tenant.current_tenant() or ''}:{client or ''}"
-    if key in _TS_GUIDANCE_SEEN:
-        return True
-    if len(_TS_GUIDANCE_SEEN) >= _TS_GUIDANCE_CAP:
-        _TS_GUIDANCE_SEEN.clear()
-    _TS_GUIDANCE_SEEN.add(key)
-    return False
-
 # S7（v0.6.1）：相似提示阈值——difflib 字面相似度（纯词法，非语义判定）。
 # 0.82 实测校准（方案附记）：同义改写样例 0.93、同条增补样例 0.84（须命中）、
 # 无关样例 ~0.30（须不命中）——0.85 会漏增补型，0.82 三点全覆盖；
@@ -401,11 +385,21 @@ def _plan_stats(conn) -> dict:
              " FROM twin_tool_usage").fetchone()
     playbooks: dict = {}
     for r in q(
-            "SELECT key, version, last_used_client, last_used_at FROM twin_playbooks"
+            "SELECT key, version, last_used_client, last_used_at, content_md"
+            " FROM twin_playbooks"
             " WHERE status='active' ORDER BY key").fetchall():
-        playbooks[r["key"]] = {"active_version": int(r["version"]),
-                               "last_used_client": r["last_used_client"],
-                               "last_used_at": r["last_used_at"]}
+        content = r["content_md"] or ""
+        playbooks[r["key"]] = {
+            "active_version": int(r["version"]),
+            "last_used_client": r["last_used_client"],
+            "last_used_at": r["last_used_at"],
+            # v0.7.6 6f：体积可见性（6000/50 纯文案此前零观测面，机器帽 60k=
+            # 10 倍静默余量；本地镜像实测 v1→v4 单调涨 1376→5911 字节）
+            "size_chars": len(content),
+            "over_budget": len(content) > templates.BUDGET_PB_CHARS,
+            "rule_count": sum(1 for ln in content.splitlines()
+                              if ln.lstrip().startswith("- ")),
+        }
     pb_rejects = []
     for key, raw in sorted(flow.list_meta("playbook_reject:").items()):
         try:
@@ -435,6 +429,20 @@ def _plan_stats(conn) -> dict:
         "tool_usage_total": int(tool["c"] or 0),
         "tool_usage_fail": int(tool["f"] or 0),
         "playbooks": playbooks,
+        # v0.7.6 WS5：比率字段一句话口径（清单 P2 防看板误读；字段名零改动）
+        "notes": {
+            "submitted_with_plan": "交付时建过计划的比例（分母=tasks_submitted），"
+                                   "流程采纳观测非质量指标；历史 submitted 稀释读数，看增量",
+            "tool_usage_fail": "仅非常规路径（失败/重试/降级/首次成功）计数，非失败率；"
+                               "分母口径见 tool_log help",
+            "open_blocking_questions": "当前 open 且 blocking 的疑问数；不随任务交付"
+                                       "自动关闭，已交付任务的遗留疑问保留计数",
+            "tasks_unevaluated": "已收口（含 superseded）且在评估水位后的任务数；"
+                                 "显式补评估同样推进水位",
+            "steps_backfilled": "追认打卡计数（跳过打卡直接完成的事后补卡，合法，"
+                                "非违规跳步）",
+            "audit": "环形缓冲近期窗口计数，非全史；unreachable 单列不混入",
+        },
     }
     if pb_rejects:
         out["playbook_rejected"] = pb_rejects
@@ -475,6 +483,14 @@ def _action_status(data: dict) -> dict:
         # Python 后滤，实现简单性优先（86 行上限无性能压力）
         keep: dict[str, dict] = {}
         order: list[str] = []
+        def _ver(row):
+            # 病态 TEXT version 行降级（WS-A，donor 扫描守卫同款）：转换失败
+            # 不参与版本比较——status 整库不得因单行腐化瘫痪
+            try:
+                return int(row["version"])
+            except (TypeError, ValueError):
+                return None
+
         for r in rows:
             wt = r["work_type"]
             cur = keep.get(wt)
@@ -482,9 +498,11 @@ def _action_status(data: dict) -> dict:
                 keep[wt] = dict(r)
                 order.append(wt)
                 continue
+            r_v, c_v = _ver(r), _ver(cur)
             better = ((r["status"] == "active" and cur["status"] != "active")
                       or (r["status"] == cur["status"]
-                          and r["version"] > cur["version"]))
+                          and r_v is not None and c_v is not None
+                          and r_v > c_v))
             if better:
                 keep[wt] = dict(r)
         rows = [keep[wt] for wt in order]
@@ -565,6 +583,22 @@ def _action_status(data: dict) -> dict:
                            "voided": voided if isinstance(voided, list) else []})
     if stale_list:
         out["persona_stale"] = stale_list
+    # v0.7.6 WS3b：晨报建议作废待裁清单（latest compile 权威；void 自动剔除条目；
+    # version 供 owner 对照 active 版本识别旧清单）
+    cull_list = []
+    for key, raw in sorted(flow.list_meta("cull_suggest:").items()):
+        try:
+            cull_rec = json.loads(raw)
+        except (ValueError, TypeError):
+            continue  # 脏值当空（照 persona_stale 显示守卫先例）
+        if not isinstance(cull_rec, dict) or not cull_rec.get("items"):
+            continue
+        cull_list.append({"work_type": key[len("cull_suggest:"):],
+                          "at": cull_rec.get("at"),
+                          "version": cull_rec.get("version"),
+                          "items": cull_rec.get("items")})
+    if cull_list:
+        out["cull_suggestions"] = cull_list
     # 治理计数（v0.3.8：open_tasks 仅数 planning——submitted 已是终态）
     out["open_tasks"] = len(flow.open_tasks())
     # 执行统计面（v0.4 P2）：现用现算，趋势观察用不作考核
@@ -606,7 +640,9 @@ def _action_get(data: dict) -> dict:
             # 受众画像只读通道（AR-6）：aud-{受众码} 可查全文；后缀必须是已知受众
             if not store._is_known_audience(conn, aud):
                 return {"ok": False, "error": "invalid_input", "field": "work_type",
-                        "reason": f"unknown audience code: {aud!r}"}
+                        "reason": (f"unknown audience code: {aud!r}"
+                                   "（合法受众码先 twin(action=\"taxonomy\", "
+                                   "data={{\"kind\": \"audience\"}}) 查）")}
             code = wt
         else:
             code = store.resolve_work_type_code(conn, wt)
@@ -645,6 +681,9 @@ def _action_get(data: dict) -> dict:
         # 不注 _fallback_payload——读通道与执行通道的有意不对称（方案 §1.3）
         out.update(task_actions._supplement_payload(
             code, {"version": rec.get("version")}))
+        # v0.7.6 6e/G5：get 是「上下文被压缩/跨会话取回」口（help 明文承诺），
+        # 同附 stale 警示与注入面同口径
+        out.update(task_actions._persona_stale_notice(code, rec.get("version")))
     return out
 
 
@@ -1058,7 +1097,8 @@ def _action_void(data: dict) -> dict:
         conn.close()
     if row is None:
         return {"ok": False, "error": "not_found",
-                "reason": f"memory_id {n} 不在 twin 证据索引中"}
+                "reason": (f"memory_id {n} 不在 twin 证据索引中；"
+                           "memory_id 未知先 twin(action=\"evidence\") 列索引定位")}
     out: dict = {"ok": True, "memory_id": n, "work_type": row["work_type"],
                  "was_compiled": row["compiled_version"] is not None,
                  "already_void": bool(row.get("already_void"))}
@@ -1073,6 +1113,42 @@ def _action_void(data: dict) -> dict:
             and store.classify_code(wt) == store.CODE_KIND_WORK_TYPE):
         _mark_persona_stale(wt, n)
         out["persona_stale"] = True
+    # v0.7.6 WS3a：跨类型传导——他类型 active persona 正文若引用本 id 的 src
+    # 标注，衍生条款同样待重编（生产实锤 v25 引 comm_copy 证据 1018/1019 却
+    # 永不触发重编）。aud-/伪类型行不扫（画像走 audience_stale 计数差）
+    conn = db.connect()
+    cross: list[str] = []
+    try:
+        for r in conn.execute(
+                "SELECT work_type, prompt_md FROM twin_prompt_versions"
+                " WHERE status='active'").fetchall():
+            w = r["work_type"]
+            if (not w or w == wt or w.startswith("aud-")
+                    or store.classify_code(w) != store.CODE_KIND_WORK_TYPE):
+                continue
+            if n in store.extract_src_ids(r["prompt_md"] or ""):
+                _mark_persona_stale(w, n)
+                cross.append(w)
+    finally:
+        conn.close()
+    if cross:
+        out["cross_type_stale"] = cross
+    # v0.7.6 WS3b：void 清单内证据 → 从各类型 cull_suggest 清单剔除（条目空删键；
+    # 脏 JSON 当空跳过，照显示守卫先例）
+    for key, raw in flow.list_meta("cull_suggest:").items():
+        try:
+            _cull = json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(_cull, dict) or not isinstance(_cull.get("items"), list):
+            continue
+        kept = [i for i in _cull["items"] if i.get("memory_id") != n]
+        if len(kept) != len(_cull["items"]):
+            if kept:
+                _cull["items"] = kept
+                flow.set_meta(key, json.dumps(_cull, ensure_ascii=False))
+            else:
+                flow.delete_meta(key)
     if row["audience"]:
         out["audience_stale"] = [row["audience"]]
     out["note"] = ("作废完成（行保留、全链路排除，不可逆；正文已归档，需要可重写一条"

@@ -87,11 +87,13 @@ _HELP_ENTRIES: dict[str, str] = {
               "rollback 版本发现免查：省略 version 即回上一版；体积/超预算标记）"
               "、受众画像"
               "（audience_profiles）、需重抽象的受众（audience_stale）、条款作废待重编"
-              "（persona_stale）、pending 数量（归一门待裁票据）、未编译统计、夜间被拒计数"
+              "（persona_stale）、pending 数量（归一门待裁票据）、晨报建议作废待裁"
+              "（cull_suggestions，含 version 供对照 active 版本）、未编译统计、夜间被拒计数"
               "（nightly_rejected）、进行中任务计数、执行计划统计（plan_stats："
               "任务/步骤各态/backfilled/open blocking 疑问/tool_usage/playbooks/"
               "playbook_rejected/采纳率 submitted_with_plan÷tasks_submitted——"
-              "分母 0 无读数，历史 submitted 会稀释，看增量任务）"
+              "分母 0 无读数，历史 submitted 会稀释，看增量任务；各比率字段"
+              "一句话口径在 plan_stats.notes）"
               "与调用审计统计（audit：总调用/失败/近 24h/top 动作，环形缓冲近 2 万条，"
               "MEMA_TWIN_AUDIT=0 关闭）与定时任务安装提醒。",
     "compile": "取编译素材包（旧版本 prompt 编译参考 + **全部在世证据**（全量投影，"
@@ -115,7 +117,10 @@ _HELP_ENTRIES: dict[str, str] = {
               "拒绝落版——两者都会在 status 的 nightly_rejected 累计显示）；交互式 submit "
               "只警告不拦；证据未全覆盖只出警告；工具条款残留（tool_clause_residue）与"
               "工具条款提醒（tool_clause_soft）对两种来源都只提醒不拦，照常落版；"
-              "work_type 传 aud-{受众} 即受众画像落版（derived，不消耗证据）。",
+              "work_type 传 aud-{受众} 即受众画像落版（derived，不消耗证据）。"
+              "可选 cull_suggestions（0.7.6，[{memory_id, reason≤200字符}]，"
+              "≤50 条，id 须属本次 source_memory_ids）：晨报「建议作废」清单落库，"
+              "status 常显待裁；**缺席=保留现存清单，显式传（含空数组）才替换**。",
     "rollback": "回滚 persona 版本（零阻力：无确认、无警告）。work_type 必填；"
                 "version 省略回上一版本、传 n 回指定版本；不删历史（retired 可再激活），"
                 "版本号不回收（下次 submit 继续 MAX+1）。已是 active 版本时返回 "
@@ -184,6 +189,9 @@ _HELP_ENTRIES: dict[str, str] = {
                   "响应 have_audience_versions_unknown 警告。"
                   "响应另带 persona_supplement：该 work_type 未编译偏好增补"
                   "（与 prompt 冲突以增补为准；上限 10 条）。"
+                  "响应可带 playbook_md/playbook_note（执行经验 advisory；"
+                  "playbook_key 标注来源=本类型或 global 回退，global 未在本"
+                  "类型验证过）。"
                   "client 字段同 write（http 共接时头已带则无需传）。",
     "task_submit": "提交交付稿并收口（submit 即终点，v0.3.8 无评审环）：落盘"
                    "deliverables/task-N.md 审计文件。必填 task_id/deliverable_md；"
@@ -207,7 +215,10 @@ _HELP_ENTRIES: dict[str, str] = {
                    "revision_reason 至少其一；子任务回 planning 重走执行并记 lineage"
                    "（不恢复 todos；v0.4.8 起 persona/未编译增补/受众画像/playbook"
                    " 按 task_resume 同款注入，含无专属 persona 时的 fallback——"
-                   "两档口径同 task_start）。可选 available_tools 覆盖沿用值。"
+                   "两档口径同 task_start）。"
+                   "未传 deliverable_md 时子任务正文沿袭父稿：响应恒带 "
+                   "deliverable_copied=true、落盘件带审计头注（0.7.6）——要改稿请传 "
+                   "deliverable_md 全文。可选 available_tools 覆盖沿用值。"
                    "have_persona_version 仅当同一会话"
                    "上文已注入该版本全文时才申报——从任务行抄号申报会短路掉全文注入"
                    "（跨会话返工不传即自动全文重注入）。"
@@ -222,7 +233,9 @@ _HELP_ENTRIES: dict[str, str] = {
                   "失败要显式标 failed，否则结果列与未完成任务无法区分；"
                   "可选 reason 记录关闭缘由；"
                   "关闭时未闭环步骤自动按 closed 跳过。",
-    "task_recent": "最近任务列表。参数 limit（默认 10）。",
+    "task_recent": "最近任务列表。参数 limit（默认 10）。不回交付稿正文"
+                   "（0.7.6 指针化）：行内 deliverable_chars + 取稿指引，"
+                   "全文走 task_get(task_id=…)。",
     "task_get": "取单个任务全量。task_id。",
     "todo": "会话 todo 读写（plan-mode 同款语义：整体替换，至多一条 in_progress）。"
             "session 用于会话 todo/任务流隔离，仅 task_start/task_resume/"
@@ -272,7 +285,9 @@ _HELP_ENTRIES: dict[str, str] = {
                    "互斥。",
     "plan_revise": "修订计划（仅 planning 且已建计划）。steps_add / "
                    "steps_update（可改 title/description/depends_on/status，"
-                   "状态迁移同 step_update 规则）/ steps_remove（仅未开工且未被"
+                   "状态迁移同 step_update 规则；depends_on 用**全局步骤 id**"
+                   "（响应 steps[].id）——非 plan_set 入参的 1-based 序号，"
+                   "同名异义）/ steps_remove（仅未开工且未被"
                    "依赖可删，报错一次列全全部依赖方）/ answers（[{question_id, "
                    "answer}] 写回 owner 答复并解锁 blocking 步骤）/ "
                    "revision_reason 至少其一。",
@@ -286,7 +301,8 @@ _HELP_ENTRIES: dict[str, str] = {
                      "触发）。可选 task_ids 显式指定（补评估），或 limit（默认 "
                      "10，实际 clamp 1..10，水位之后的未评估收口任务）；响应 "
                      "watermark_moved_to。夜间任务必传 origin=scheduled（夜间"
-                     "来源标记；调用成功会清除夜编领走的积压提醒章）。"
+                     "来源标记；积压全部消化后清除夜编领走的积压提醒章，"
+                     "积压未消化时章保留）。"
                      "按素材包编译出 content_md 后 playbook_submit；无新经验不提交。"
                      "分流判据：playbook 只收执行路径/工具选路/踩坑规避，产出物的"
                      "结构/口径/措辞类偏好属 twin.write（persona 侧），不要立条；"
@@ -349,7 +365,7 @@ _ACTION_KEYS: dict[str, frozenset[str]] = {
     "status": frozenset({"client"}),
     "compile": frozenset({"work_type", "client"}),
     "submit": frozenset({"work_type", "prompt_md", "source_memory_ids", "model",
-                         "origin", "client"}),
+                         "origin", "cull_suggestions", "client"}),
     "rollback": frozenset({"work_type", "version", "client"}),
     "get": frozenset({"work_type", "version", "client"}),
     "taxonomy": frozenset({"kind", "compact", "client"}),
@@ -417,7 +433,7 @@ async def twin(
     playbook_rollback / help。
     先 twin(action="help") 查看全部动作手册；twin(action="help",
     data={"topic":"<action>"}) 单查一条省上下文。compile 返回素材包（响应附
-    evidence_ids 供 submit 复制），由当前会话模型编译（建议在强模型会话中执行），
+    source_ids_suggested 供 submit 复制），由当前会话模型编译（建议在强模型会话中执行），
     submit 提交回库落版本并写文件镜像。data 顶层未知键会被打回（附 did_you_mean）。
     """
     # sync 实现体放线程池（评审轮2 P2-4）：FastMCP 对 sync 工具直接在事件循环上

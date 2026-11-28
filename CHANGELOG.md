@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.7.6] — 2026-11-29
+
+jingleAI《优化清单》（2026-11-28）评审落地（实施方案 v3.2，经 R1+R2 两轮六线评审；owner 逐项终审）。**宿主适配须知（Breaking）**：`task_recent` 不再返回 `deliverable_md` 全文——每行改回 `deliverable_chars` + 取稿指引（全文走 `task_get` 专口）；照旧 SKILL 从 task_recent 取稿的宿主请改用 `task_get`。
+
+### Changed
+
+- **task_recent 指针化**（6b，Breaking）：行内 `deliverable_md` 整体移除，代以 `deliverable_chars` 与响应级取稿指引（指针自足，照 0.7.2 fallback_pointer 先例）；`task_get` 保持全文专口不变；`task_submit` 的 `deliverable_md` 维持无长度帽。定位调用不再被大交付稿绑架（实测 81.6KB 稿曾致 82.3KB 响应）。
+- **task_revise 沿袭回执与持久化**（WS2）：未传新稿时响应恒带 `deliverable_copied=true`、twin_tasks 行记列同值、落盘 `deliverables/task-<id>.md` 头部加 `<!-- deliverable_copied: true … -->` 审计头注（planning 行带 deliverable_path 为显式接受的副作用，task_submit 后被正常交付稿覆盖）——「声称修订」与「正文未改」当场与事后均可分。
+- **晨报「建议作废」清单落库回路**（WS3b）：`submit` 新可选参数 `cull_suggestions`（`[{memory_id, reason≤200字符}]`，≤50 条，须属本次 source_memory_ids）；**缺席=保留现存清单，显式传（含空数组）才替换**；status 常显 `cull_suggestions`（含 version 供对照 active 版本；void 自动剔除条目）。
+- **over_budget 入积压信号**（WS3c）：超预算 active 行进 backlog 第五信号（anchor=落版时刻，3 天超窗进 scan_notice）；**消化=人工交互式重编压缩**（夜编编译支线不触发、空转阻尼拒压缩型重编——spec status instruction、SCAN_NOTICE_NOTE、AGENT_INSTRUCTION、治理 SKILL 已写明）。
+- **编译素材包补当前体积行 + 四步压缩判据**（WS4/G10/G11）：旧版参考节头加「当前正文 X 字符 / 预算 Y 字符；证据 M 条」（镜像降级不渲染 vNone；v1 首版只给预算行）；type/audience 编译规则同文新增「预算逼近上限 ≥90% 按序压缩：①同源合并（保留各条适用条件）②剔被覆盖/被取代/纯业务口径（列 cull_suggestions）③示例与具体值外置④仍禁抽象掉动作/条件/例外」；治理 SKILL §4 显式对齐同一判据。
+- **零证据新工种首单结构草案引导**（WS9/P5-3）：fallback 指针档 note 追加「首单建议先产出结构骨架（章节/要素清单）请用户确认，再展开全文」——冷启动从反复试错变一次确认（有在世证据档不夹带）。
+- **plan_stats 加 `notes` 口径子键**（WS5）：submitted_with_plan / tool_usage_fail / open_blocking_questions / tasks_unevaluated / steps_backfilled / audit 六句一句话口径；playbooks 行补 `size_chars`/`over_budget`（6000 字符阈值）/`rule_count`（6f）。字段名零改动。
+
+### Fixed
+
+- **工具 description 错键**（WS1a/N1）：工具级描述「响应附 evidence_ids 供 submit 复制」改为 `source_ids_suggested`——0.7.0 修了 help 与 compile next、漏了 description 的在产失真源（agent 照描述提交 evidence_ids 会以增补形式永久注入）。
+- **静态指引频控三通道独立**（WS1b/N2）：compile 素材包 note / task_start 建档 guidance / task_evaluate note 曾共用一套 seen-set，任一通道先行会吞掉其他通道的**首次**指引（实测复现；违反 SKILL「首次建档仍带 guidance」承诺）。现按 channel 独立频控。
+- **src 溯源闭环**（WS3a）：①`store.extract_src_ids` 单点（支持生产在用的多 id 逗号形态 `<!-- src: 870, 879 -->`）；②submit 新增 `src标注未申报` 软警告（正文 src ⊄ 申报集，两 origin 均不拦）；③void 作废已编译证据时跨类型扫描其他 active persona 引用并一并标 stale（响应 `cross_type_stale`）——堵住「v25 引 comm_copy 证据永不触发重编」的生产实锤洞；④**submit 清 stale 前回查正文 src**：新稿仍引用已作废条款时 scheduled 拒（`voided_src_residue`）/交互式保留 stale + 警告——堵住「素材在途期 void 的作废条款随新稿落版永久常驻、全信号链失明」（R2 实证）。
+- **注入面 persona_stale 警示**（6e/G4/G5）：task_start/task_resume/task_revise 全文与 unchanged 短路两分支、get 读 active 全文、以及 donor 全文垫底档，凡该类型存在待重编作废条款均附 `persona_stale_notice`；落版成功即消失。
+- **global 回退注入称谓**（6g/N18）：类型 playbook 缺位回退 global 时 note 改称「global 通用 playbook（{code} 暂无专属 playbook）」并新增 `playbook_key` 字段。
+- **报错自救指路补齐**（WS1f/1g/N3/6c/6d）：void not_found 附 evidence 指路；aud- 未知码四处报错附 taxonomy(kind="audience") 指路；plan_revise 的 depends_on 报错与 help 明示「用全局步骤 id（非 plan_set 序号）」；task_evaluate 显式 task_ids 跳过未收口/不存在 id 回 `skipped_task_ids=[{task_id, reason}]`；task_start 的 available_tools 脏值报错补 `field` 键。
+- **夜编清章措辞五处对齐实现**（WS1d/N10）：「调用成功会清除」改为「积压全部消化后清除；积压未消化时章保留」（help task_evaluate/scan spec/SKILL×2/SCAN_NOTICE_NOTE）。
+- **既有 bug 顺带加固**（WS-A）：单行 TEXT version（库腐化）不再瘫痪整库 status/create_version/rollback（照 donor 扫描守卫先例降级跳过）；twin_tasks 迁移环补 duplicate-column 吞异常（两进程并发首连迁移后到者 500 的历史漏网）。
+
+### Internal
+
+- task_start 建档指引频控改通道化实现（`suppress_static_note(channel=…)`），pref_actions 专用死代码移除，conftest 清理走 `reset_static_notes()`；SKILL「对齐服务端」戳新增防回归测试（随 bump 强制跟随）；scan.py backlog 信号消费 templates 预算常量（over_budget 桶随伪类型前缀分档，dom- 类扩展时随行）。
+
 ## [0.7.2] — 2026-11-28
 
 jingleAI 全链路实测（19 次调用）反馈四项修复。**宿主适配须知**：①taxonomy `compact` 非布尔值由「静默按 false 返回完整投影」改为 **invalid_input 打回**（此前 help 就写打回，本次实现对齐）；②全新工种（0 在世证据）task_start/task_resume/task_revise 不再注入同域 fallback 全文（实测会议纪要模板注入测试报告构成失真），改为返回 `fallback_pointer`（新数据键，{work_type, version, domain}）+ `fallback_persona_note`（含 donor 实名与 get 指路）；有在世证据的工种行为不变。645 测试绿。**发版顺序**：先 bump 三件套再 `make install-skill`（版本戳取自 pyproject，顺序反了 check-skill 抓不到——v0.7.0 教训）。

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -83,6 +84,30 @@ def resolve_work_type_code(conn: sqlite3.Connection, value: str) -> str | None:
     return None
 
 
+def _version_int(v) -> int | None:
+    """病态 TEXT version 行守卫（WS-A，_fallback_payload 同款口径）：仅库腐化
+    可达；转换失败返回 None，调用方降级跳过，不炸整个动作。"""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+_SRC_TAG_RE = re.compile(r"<!--\s*src:\s*([\d\s,;，、]+)\s*-->")
+
+
+def extract_src_ids(text: str) -> set[int]:
+    """抽正文 `<!-- src: N -->` 溯源标注 id 集（v0.7.6 WS3a 单点：G5 警告、
+    void 跨类型传导、submit 落版回查三处共用此实现，禁两份）。多 id 逗号形态
+    （生产 5/19 active 行在用，如 `<!-- src: 870, 879 -->`）按分隔符切分。"""
+    out: set[int] = set()
+    for chunk in _SRC_TAG_RE.findall(text or ""):
+        for part in re.split(r"[\s,;，、]+", chunk):
+            if part.isdigit():
+                out.add(int(part))
+    return out
+
+
 def create_version(conn: sqlite3.Connection, work_type: str,
                    prompt_md: str, source_memory_ids: list, model: str = "") -> dict:
     if not (prompt_md or "").strip():
@@ -102,13 +127,15 @@ def create_version(conn: sqlite3.Connection, work_type: str,
             "SELECT COALESCE(MAX(version),0) AS v FROM twin_prompt_versions WHERE work_type=?",
             (work_type,),
         ).fetchone()
-        version = int(row["v"]) + 1
+        # 病态 TEXT version 行不计入新版本号基线（WS-A，仅库腐化可达；
+        # 撞号由下方 IntegrityError 重试环兜底）
+        version = (_version_int(row["v"]) or 0) + 1
         prev = conn.execute(
             "SELECT version FROM twin_prompt_versions"
             " WHERE work_type=? AND status='active' ORDER BY version DESC LIMIT 1",
             (work_type,),
         ).fetchone()
-        superseded_version = int(prev["version"]) if prev else None
+        superseded_version = _version_int(prev["version"]) if prev else None
         conn.execute(
             "UPDATE twin_prompt_versions SET status='retired'"
             " WHERE work_type=? AND status='active'",
@@ -157,14 +184,18 @@ def activate_version(conn: sqlite3.Connection, work_type: str,
         " WHERE work_type=? AND status='active' ORDER BY version DESC LIMIT 1",
         (work_type,),
     ).fetchone()
+    active_ver = _version_int(active_row["version"]) if active_row is not None else None
     if version is None:
         if active_row is None:
             raise ValueError(f"{work_type} 尚无任何 prompt 版本")
-        row = conn.execute(
+        # 病态 TEXT version 行在 DESC 排序中居前（SQLite 类型序 TEXT>INTEGER），
+        # 跳过取第一个可转换行（WS-A）
+        rows = conn.execute(
             "SELECT * FROM twin_prompt_versions"
-            " WHERE work_type=? AND version != ? ORDER BY version DESC LIMIT 1",
+            " WHERE work_type=? AND version != ? ORDER BY version DESC",
             (work_type, active_row["version"]),
-        ).fetchone()
+        ).fetchall()
+        row = next((r for r in rows if _version_int(r["version"]) is not None), None)
         if row is None:
             raise ValueError(
                 f"{work_type} 当前 v{active_row['version']} 已是唯一版本，"
@@ -175,12 +206,14 @@ def activate_version(conn: sqlite3.Connection, work_type: str,
             (work_type, int(version)),
         ).fetchone()
         if row is None:
-            avail = [int(r["version"]) for r in conn.execute(
+            # 病态 TEXT version 行跳过（WS-A）：不进可用列表、不炸回滚
+            avail = [iv for r in conn.execute(
                 "SELECT version FROM twin_prompt_versions"
-                " WHERE work_type=? ORDER BY version", (work_type,))]
+                " WHERE work_type=? ORDER BY version", (work_type,))
+                if (iv := _version_int(r["version"])) is not None]
             raise ValueError(f"{work_type} 不存在版本 v{version}；可用版本：{avail}")
     target = int(row["version"])
-    if active_row is not None and target == int(active_row["version"]):
+    if active_row is not None and target == active_ver:
         return {"work_type": work_type, "version": target, "already_active": True}
     ts = db.now_iso()
     conn.execute(
@@ -197,7 +230,7 @@ def activate_version(conn: sqlite3.Connection, work_type: str,
         # 镜像是降级渠道，写失败不击穿已切换的 active（create_version 同款）
         warnings.append(f"镜像写入失败（{_mirror_dir(work_type) / 'active.md'}）: {e}")
     out = {"work_type": work_type, "version": target,
-           "superseded_version": int(active_row["version"]) if active_row else None,
+           "superseded_version": active_ver,
            "activated_at": ts, "mirror": str(_mirror_dir(work_type) / "active.md"),
            "source_memory_ids": json.loads(row["source_memory_ids"] or "[]")}
     if warnings:

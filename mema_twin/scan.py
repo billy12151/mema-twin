@@ -15,7 +15,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 
-from . import db, flow
+from . import db, flow, templates
 
 SCHEDULED_TASKS_TOPIC = "scheduled_tasks"
 
@@ -33,8 +33,10 @@ SCAN_NOTICE_SHOWN_KEY = "scan_notice_shown_at"
 # 提醒口径文案（help topic=scheduled_tasks 与 scan_notice 共用单一真源，P2-2）
 SCAN_NOTICE_NOTE = (
     "积压提醒口径：存在待编译积压（未编译偏好/条款待重编/受众画像待重抽象/"
-    "执行经验待评估）且超过 3 天未落版消化时提醒，消化即消失；本次提示后 "
-    "3 天内不重复（夜编会话领走的章当晚自动清除）")
+    "执行经验待评估/编译产物超预算）且超过 3 天未落版消化时提醒，消化即消失；"
+    "本次提示后 3 天内不重复（夜编会话领走的章在积压全部消化后清除，未消化时"
+    "保留）。其中 over_budget（编译产物超预算）的消化=人工交互式重编压缩，"
+    "夜编无法自愈")
 
 AGENT_INSTRUCTION = (
     "Tell the user: mema-twin 检测到待编译积压超过 3 天未消化，建议创建一个"
@@ -47,7 +49,9 @@ AGENT_INSTRUCTION = (
     "若你本人就是该夜间任务会话（无人值守）：不提问、不建任务、不请求确认，"
     "仅在收尾汇总记一行积压，留待白天处理。"
     "已建夜间任务但积压仍超 3 天未消化（编译连续被拒/评估停转）也会持续提醒"
-    "——查 status 的 nightly_rejected/playbook_rejected 排查。"
+    "——查 status 的 nightly_rejected/playbook_rejected 排查；over_budget"
+    "（编译产物超预算）的消化是人工交互式重编压缩（重编时按素材包规则压缩），"
+    "夜编无法自愈。"
     "Ask whether to set it up now; on consent, create the equivalent "
     "task on your own platform from setup.tasks. The notice disappears by itself "
     "once the backlog is cleared, not merely because the task ran."
@@ -77,13 +81,17 @@ SCHEDULED_TASKS_SPEC: dict = {
                  "instruction": ("uncompiled 是各 work_type 未编译数（只处理 >0 的类型）；"
                                  "audience_stale 是需重抽象的受众（证据数≠画像吸收数或尚无画像）；"
                                  "persona_stale 是条款被作废待重编的类型（同样夜间重编落版）。"
+                                 "over_budget 是编译产物超预算的 active 行（消化=人工"
+                                 "交互式重编压缩，夜编无法自愈——收尾汇总列一行留白天"
+                                 "处理）。"
                                  "同时看 plan_stats：tasks_unevaluated=0 时评估支线整体"
                                  "跳过（无素材不空转）；两支线都无素材则本次会话到此结束")},
                 {"tool": "twin", "action": "task_evaluate",
                  "data": {"origin": "scheduled"},
                  "instruction": ("origin=scheduled 必传——夜间来源标记，验证门与"
-                                 "空转阻尼仅对 scheduled 生效；调用成功会清除夜间"
-                                 "会话领走的积压提醒盖章（把提醒还给白天的人类会话）；"
+                                 "空转阻尼仅对 scheduled 生效；积压全部消化（无超窗"
+                                 "信号）后清除夜间会话领走的积压提醒盖章（把提醒还给"
+                                 "白天的人类会话；积压未消化时章保留）；"
                                  "无 task_ids 取未评估任务（≤10）；响应 task_count=0 "
                                  "则评估支线结束；素材只含真实执行记录，"
                                  "编译产物每条必须 <!-- task: N --> 溯源，写不出来源"
@@ -116,7 +124,8 @@ SCHEDULED_TASKS_SPEC: dict = {
                                  "特有约定吗）属于允许的剔除动作，不受「无证据动机不重组」"
                                  "限制；证据行的 <!-- tool-flag --> 标注片段按编译规则处理；"
                                  "合并后完全被覆盖的证据、被新证据取代的旧证据、拆半丢弃的"
-                                 "业务口径半句记入晨报「建议作废」")},
+                                 "业务口径半句记入晨报「建议作废」；预算逼近上限时按"
+                                 "素材包规则四步压缩（同源合并→剔被覆盖→示例外置）")},
                 {"tool": "twin", "action": "submit",
                  "data": {"work_type": "<同 compile 的 code>", "prompt_md": "<编译产物>",
                           "source_memory_ids": "<compile 响应 source_ids_suggested 原样复制>",
@@ -139,7 +148,9 @@ SCHEDULED_TASKS_SPEC: dict = {
                                  "取代的旧证据、纯工具条款证据、拆半后丢弃的业务口径半句："
                                  "memory_id + 一句理由，只汇总不安置；同一旧证据同时出现在"
                                  "「版本间变更」取代注明与本清单属预期，前者是归因记录、后者"
-                                 "是行动清单）汇总，"
+                                 "是行动清单）并以 submit 的 cull_suggestions 参数传回"
+                                 "落库（缺席=保留现存清单，显式传才替换）；收尾汇总照列，"
+                                 "另附 status.cull_suggestions 待裁与 over_budget 行各一句，"
                                  "并附 status 里的 pending_count 与未收口任务数各一句；"
                                  "工具出错跳过并如实记录，同一项最多重试一次")},
                 {"tool": "twin", "action": "compile",
@@ -244,6 +255,24 @@ def backlog_signals(conn) -> dict:
     if int(row["c"]) > 0:
         out["tasks_unevaluated"] = {"anchor": row["oldest"],
                                     "detail": {"count": int(row["c"])}}
+    # ⑤ over_budget（v0.7.6 WS3c）：编译产物超预算的 active 行。消化=人工
+    # 交互式重编压缩（夜编编译支线不触发——无 uncompiled/stale 早退；空转阻尼
+    # 拒压缩型重编）。anchor=落版时刻（压回预算即消失）；多行取最老（min）
+    ob: dict = {}
+    ob_anchor = None
+    for r in conn.execute(
+            "SELECT work_type, prompt_md, created_at FROM twin_prompt_versions"
+            " WHERE status='active'").fetchall():
+        code = r["work_type"]
+        limit = (templates.BUDGET_AUD_CHARS if (code or "").startswith("aud-")
+                 else templates.BUDGET_TYPE_CHARS)
+        size = len(r["prompt_md"] or "")
+        if size > limit:
+            ob[code] = {"size_chars": size, "limit": limit}
+            if ob_anchor is None or (r["created_at"] or "") < ob_anchor:
+                ob_anchor = r["created_at"]
+    if ob:
+        out["over_budget"] = {"anchor": ob_anchor, "detail": ob}
     return out
 
 

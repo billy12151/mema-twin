@@ -54,6 +54,12 @@ _TYPE_RULES = (
     "简练优先：规则以最小可执行表述为准——同类偏好合并为一条，示例只留最有代表性的"
     "一个，不重复分区标题已表达的信息，不写空洞要求（如『注意结构清晰』）。"
     "禁止为省字符牺牲可执行性：动作、条件、例外不得抽象掉。"
+    "预算逼近上限（≥90% 字符或条数）时按序压缩：①同源合并——收窄/特例合成一条带"
+    "适用条件的规则，保留每条的适用条件不丢约束（否定 → 取新并注明）；"
+    "②剔除被覆盖/被取代/纯业务口径条款（列入晨报建议作废，落版时以 submit 的 "
+    "cull_suggestions 参数传回）；③示例与具体值外置——正文只留规则句与最有代表性的"
+    "一个示例，举例、具体数字、项目专有名词移到交付物或技能文档；"
+    "④仍禁止为压预算抽象掉动作、条件、例外。"
     "合并后某条证据完全被另一条覆盖的，在晨报「建议作废」列出被覆盖者。",
     "含义稳定，表达自由：证据未变动的规则含义必须不变（不得收紧、放宽、增删限制条件）；"
     "合并重叠条目、条件化改写、重组分区、优化措辞不受限——禁止的是无因语义变化，不是优化。",
@@ -104,6 +110,12 @@ _AUDIENCE_RULES = (
     "简练优先：规则以最小可执行表述为准——同类偏好合并为一条，示例只留最有代表性的"
     "一个，不重复分区标题已表达的信息，不写空洞要求（如『注意结构清晰』）。"
     "禁止为省字符牺牲可执行性：动作、条件、例外不得抽象掉。"
+    "预算逼近上限（≥90% 字符或条数）时按序压缩：①同源合并——收窄/特例合成一条带"
+    "适用条件的规则，保留每条的适用条件不丢约束（否定 → 取新并注明）；"
+    "②剔除被覆盖/被取代/纯业务口径条款（列入晨报建议作废，落版时以 submit 的 "
+    "cull_suggestions 参数传回）；③示例与具体值外置——正文只留规则句与最有代表性的"
+    "一个示例，举例、具体数字、项目专有名词移到交付物或技能文档；"
+    "④仍禁止为压预算抽象掉动作、条件、例外。"
     "合并后某条证据完全被另一条覆盖的，在晨报「建议作废」列出被覆盖者。",
     "含义稳定，表达自由：证据未变动的规则含义必须不变；合并、条件化改写与重组不受限。",
     f"硬预算：正文 ≤{BUDGET_AUD_CHARS} 字符或 ≤{BUDGET_AUD_RULES} 条（顶层列表行）；"
@@ -292,12 +304,22 @@ def compile_prompt_material(work_type: str, work_type_zh: str,
     parts.append("\n## 旧版本 prompt（编译参考，非执行依据）\n\n")
     if current:
         v = current.get("version")
-        tag = "，镜像降级读取" if current.get("from_mirror") or v is None else ""
-        vt = f"v{v}" if v is not None else ""
-        parts.append(f"（{vt}{tag}；你的新稿 submit 落版后即取代它）\n\n"
-                     f"```markdown\n{current.get('prompt_md') or ''}\n```\n")
+        from_mirror = bool(current.get("from_mirror")) or v is None
+        tag = "，镜像降级读取" if from_mirror else ""
+        # v0.7.6 WS4/G10：当前体积+预算前置可见——编译者据此判「预算逼近上限
+        # ≥90% 按序压缩」判据（此前素材包无体积信息，判不了）；镜像降级不渲染
+        # vNone（R2 攻击面 3.2）
+        body = current.get("prompt_md") or ""
+        limit = BUDGET_AUD_CHARS if audience_mode else BUDGET_TYPE_CHARS
+        head = (f"当前正文 {len(body)} 字符 / 预算 {limit} 字符；证据 {len(evidence)} 条"
+                if not from_mirror else
+                f"镜像降级读取，当前正文 {len(body)} 字符 / 预算 {limit} 字符；"
+                f"证据 {len(evidence)} 条")
+        parts.append(f"（{head}；你的新稿 submit 落版后即取代它）\n\n"
+                     f"```markdown\n{body}\n```\n")
     else:
-        parts.append("（无——这是首个版本 v1）\n")
+        parts.append(f"（无——这是首个版本 v1；预算 "
+                     f"{BUDGET_AUD_CHARS if audience_mode else BUDGET_TYPE_CHARS} 字符）\n")
     if audience_mode:
         parts.append(f"\n## 该受众全部证据（{len(evidence)} 条，含已编译——画像是全量投影）\n\n")
     else:

@@ -338,7 +338,7 @@ wheels = [
 
 [[package]]
 name = "mema-twin"
-version = "0.6.7"
+version = "0.7.5"
 source = { editable = "." }
 dependencies = [
     { name = "mcp" },

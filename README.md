@@ -116,7 +116,8 @@ for fallback and human review).
   模型提炼 playbook（per work_type，独立表 `twin_playbooks`，与 persona 版本互不相扰）
   → `playbook_submit` 落版（`playbooks/<key>/` 镜像；origin=scheduled 过验证门：素材
   回声 G1/无标题 G2/溯源校验/空转阻尼，交互式只警告）；task_start/task_resume 注入
-  active playbook（work_type 两级回退到 global）——**连续性分级**：同一宿主
+  active playbook（work_type 两级回退到 global，0.7.6 起响应 `playbook_key`
+  标注实际来源、回退时 note 明示「global 通用」）——**连续性分级**：同一宿主
   （last_used_client）重复使用只轻注入全文+近期验证提示，换宿主重注入并要求
   `available_tools`（下次 task_start 传，服务端逐条比对工具面板回 `tool_gap`）；
   playbook 是 advisory 参考，与实际环境冲突按实际执行。`playbook_rollback` 同

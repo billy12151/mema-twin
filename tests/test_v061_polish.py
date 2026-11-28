@@ -127,12 +127,15 @@ def test_s6_compile_note_second_call_omitted():
     assert r2["next"] and r2["session_note"]  # next/session_note 恒在
 
 
-def test_s6_task_evaluate_note_shared_suppression():
-    """compile 与 task_evaluate 共用同一抑制 set（P2-6 同型纳入）。"""
-    _feed()  # compile 已盖章 client
+def test_s6_task_evaluate_note_independent_channel():
+    """v0.7.6 N2 通道化：compile 先行不再吞 task_evaluate 的首次 note。
+    （原「共用同一抑制 set」行为是 bug——三通道互吞，首次指引被错杀。）"""
+    _feed()  # compile 已盖章 client（compile 通道）
     r = _t("task_evaluate", {})
-    assert "note" not in r  # 同 client 静态 note 省略
-    assert r["next"]
+    assert r["note"] == templates.STRONG_MODEL_NOTE  # evaluate 通道首次仍在场
+    r2 = _t("task_evaluate", {})
+    assert "note" not in r2  # 同通道第二次起省略
+    assert r2["next"]
 
 
 # ---- S7 去重规范化 + 相似提示 ----

@@ -212,6 +212,27 @@ def _attach_aud_unknown_warning(out: dict, unknown: list[str],
     }
 
 
+def _persona_stale_notice(code: str | None, version) -> dict:
+    """注入面 stale 警示（v0.7.6 6e/N15）：该类型存在 void 待重编条款时附——
+    全文与 unchanged 短路两分支都带（短路分支更需告知，否则 void 发生后
+    申报短路的宿主永远不知情）；落版成功清 meta 后自然消失。"""
+    if not code:
+        return {}
+    raw = flow.get_meta(f"persona_stale:{code}")
+    if not raw:
+        return {}
+    try:
+        rec = json.loads(raw)
+    except (ValueError, TypeError):
+        rec = {}
+    voided = rec.get("voided") if isinstance(rec, dict) else None
+    if not voided:
+        return {}
+    return {"persona_stale_notice": (
+        f"persona v{version} 尚含已作废条款（voided: {voided}）待重编——"
+        "对应条款不得视为有效，以未编译增补与用户当前指示为准")}
+
+
 def _persona_injection(persona: dict | None, have: int | None) -> dict:
     """task_start/task_resume 共用的注入分支（#895，agent 申报式短路）。
 
@@ -222,17 +243,21 @@ def _persona_injection(persona: dict | None, have: int | None) -> dict:
     if not persona:
         return {}
     cur = persona.get("version")
+    stale = _persona_stale_notice(persona.get("work_type"), cur)
     declarable = not persona.get("from_mirror") and cur is not None and have is not None
     if declarable and have == cur:
-        return {
+        out = {
             "persona_version": cur,
             "persona_unchanged": True,
             "hint": (f"persona v{cur} 与本会话此前注入一致，沿用上文即可；"
                      "若上文不可见（已被压缩），twin(action=\"get\") 取全文"),
         }
+        out.update(stale)
+        return out
     out = {"persona_version": cur, "persona_prompt_md": persona.get("prompt_md")}
     if declarable and have != cur:
         out["note"] = f"persona 版本已从 v{have} 变更为 v{cur}，以本次注入为准"
+    out.update(stale)
     return out
 
 
@@ -354,6 +379,17 @@ def _fallback_payload(code: str | None) -> dict:
                       key=lambda w: (counts.get(w, 0), int(cands[w]["version"]), w))
         donor = cands[donor_w]
         donor_n = counts.get(donor_w, 0)
+        # v0.7.6 6e/G4：donor 全文垫底同样不得隐藏作废条款——查 meta 后在 note
+        # 附警示（指针档不注全文、不受影响；随落版清 meta 自然消失）
+        donor_stale_raw = flow.get_meta(f"persona_stale:{donor_w}")
+        donor_stale_ids = None
+        if donor_stale_raw:
+            try:
+                _rec = json.loads(donor_stale_raw)
+            except (ValueError, TypeError):
+                _rec = {}
+            if isinstance(_rec, dict):
+                donor_stale_ids = _rec.get("voided")
         # v0.7.2 F3：全新工种（0 在世证据）不注入全文垫底——同域模板口径可能
         # 不适用（jingleAI 实测 test_report 被注 meeting_minutes 全文），只给
         # 指针不失真；有在世证据（类型在积累）才维持全文。donor 信息保留在
@@ -364,7 +400,9 @@ def _fallback_payload(code: str | None) -> dict:
                 f"同域工种「{_wt_label_zh(conn, donor_w)}（{donor_w}）」v{donor['version']}"
                 f"的垫底模板——其口径可能不适用本工种；确需格式参考可 "
                 f'twin(action="get", data={{"work_type": "{donor_w}"}}) 取全文，'
-                "业务口径以本任务为准。本工种攒够证据后会有专属 persona。")
+                "业务口径以本任务为准。本工种攒够证据后会有专属 persona。"
+                "首单建议先产出结构骨架（章节/要素清单）请用户确认，再展开全文"
+                "——避免按臆测模板整篇写完返工。")
             return {"fallback_pointer": {"work_type": donor_w,
                                          "version": int(donor["version"]),
                                          "domain": my_domain},
@@ -379,6 +417,9 @@ def _fallback_payload(code: str | None) -> dict:
             "更权威格式来源（用户提供的模板/公司官方规范/行业惯例），以权威来源为准，"
             "本参考降级为风格与详略参考；内容与业务规则不适用。\n"
             "优先级：本类型的增补/画像口径 > 此参考的格式结构。")
+        if donor_stale_ids:
+            note += (f"\n注意：donor v{donor['version']} 尚含已作废条款"
+                     f"（voided: {donor_stale_ids}）待重编——对应条款不得视为有效。")
         if others:
             lines = "\n".join(
                 f"- {_wt_label_zh(conn, w)}（{w}）v{cands[w]['version']}"
@@ -526,13 +567,20 @@ def _action_task_start(data: dict) -> dict:
         persona = _task_persona(conn, code)
     finally:
         conn.close()
+    try:
+        _available_tools = _coerce_available_tools(data.get("available_tools"))
+    except ValueError as e:
+        # v0.7.6 6d：coerce 在 insert_task 实参求值中抛会被 server 兜底转成无
+        # field 键的打回——原地紧前转结构化（不改变与归一门的报错先后）
+        return {"ok": False, "error": "invalid_input", "field": "available_tools",
+                "reason": str(e)}
     record = flow.insert_task(
         brief=brief, status="planning", dims=dims,
         interpreted_intent=str(data.get("interpreted_intent") or "") or None,
         persona_version=(persona or {}).get("version"),
         client=client,
         session_todos=flow.current_todos(data.get("session")),
-        available_tools=_coerce_available_tools(data.get("available_tools")),
+        available_tools=_available_tools,
     )
     superseded = flow.supersede_open_tasks(record["id"])
     # 增补取数放在建档/让位之后（轮2 P3-7 先例：取数不拉长并发让位竞窗）
@@ -541,23 +589,24 @@ def _action_task_start(data: dict) -> dict:
         "ok": True, "task_id": record["id"], "status": "planning",
         "superseded_open_tasks": superseded,
         "dimensions": dims,
-        "guidance": None,  # v0.6.5：同 client 第二次起省略（S6 同型，见下）
     }
-    if out["guidance"] is None:
-        from . import compile_actions as _ca
-        if _ca.suppress_static_note(identity.effective_client(data), "x") is None:
-            out.pop("guidance", None)
-        else:
-            out["guidance"] = (
-                "任务已建档。凡建档任务默认属于重复执行型工作：开工前先 "
-                "twin(action=\"plan_set\") 列出步骤计划，再逐步执行（step_update 打卡，"
-                "跳过打卡直接完成的属追认，服务端会标 backfilled，不影响收口）。"
-                "仅无重复执行价值的一次性事务（问候、查即时信息、无产出物的一问一答）"
-                "不需要建档，既已建档即默认走计划。拿不准要不要建计划时，建。"
-                "计划中有没把握、或你确认不了的点，写进 plan_set 的 open_questions"
-                "（要紧的标 blocking=true）先与用户澄清——答复经 plan_revise(answers=…)"
-                " 写回。完成后 twin(action=\"task_submit\") 交付收口"
-                "（未闭环步骤会被拦）。")
+    # v0.6.5：同 client 第二次起省略 guidance（S6 同型）；v0.7.6 N2 通道化——
+    # 不再与 compile/task_evaluate 共用 set（通道先行会吞首次建档指引）
+    from . import compile_actions as _ca
+    _guidance = _ca.suppress_static_note(
+        identity.effective_client(data),
+        "任务已建档。凡建档任务默认属于重复执行型工作：开工前先 "
+        "twin(action=\"plan_set\") 列出步骤计划，再逐步执行（step_update 打卡，"
+        "跳过打卡直接完成的属追认，服务端会标 backfilled，不影响收口）。"
+        "仅无重复执行价值的一次性事务（问候、查即时信息、无产出物的一问一答）"
+        "不需要建档，既已建档即默认走计划。拿不准要不要建计划时，建。"
+        "计划中有没把握、或你确认不了的点，写进 plan_set 的 open_questions"
+        "（要紧的标 blocking=true）先与用户澄清——答复经 plan_revise(answers=…)"
+        " 写回。完成后 twin(action=\"task_submit\") 交付收口"
+        "（未闭环步骤会被拦）。",
+        channel="task_start")
+    if _guidance is not None:
+        out["guidance"] = _guidance
     # 受众画像注入：与 persona/增补独立，任何分支都随响应进场（audience 未归一则空）
     aud_dim = dims.get("audience") or {}
     aud_code = aud_dim.get("code") if aud_dim.get("ok") else None
@@ -933,10 +982,20 @@ def _action_task_revise(data: dict) -> dict:
         revision_reason=revision_reason or None,
         client=identity.effective_client(data),
         session_todos=flow.current_todos(data.get("session")),
+        deliverable_copied=0 if deliverable else 1,
     )
     flow.set_status(int(tid), "superseded", reason=f"revised by task #{child['id']}",
                     allowed_from=(record["status"],))
     flow.supersede_open_tasks(child["id"])
+    # v0.7.6 WS2：copied 时落盘审计件（头注+父稿正文）——此前沿袭稿在行记与
+    # 文件面都与真稿不可分；planning 行带 deliverable_path 是显式接受的副作用
+    # （task_submit 后被正常交付稿覆盖），task_submit 行为不变
+    if not deliverable:
+        _reason_head = (revision_reason or "")[:80]
+        flow.write_deliverable_file(
+            int(child["id"]),
+            f"<!-- deliverable_copied: true（沿袭父稿 task #{tid}；"
+            f"reason: {_reason_head}） -->\n\n{record.get('deliverable_md') or ''}")
     # 计划深拷贝（v3.3 ③）：修订=返工重走，未完结步骤带入子任务
     copy_conn = db.connect()
     try:
@@ -946,9 +1005,14 @@ def _action_task_revise(data: dict) -> dict:
         copy_conn.close()
     out: dict = {"ok": True, "parent_task_id": int(tid), "task_id": child["id"],
                  "iteration": child["iteration"], "status": child["status"],
+                 "deliverable_copied": not bool(deliverable),
                  "guidance": (f"已生成修订版任务 #{child['id']}（第 {child['iteration']} 次修订，"
                               "回到 planning 重走执行）。persona/未编译增补/受众画像"
                               "已按 task_resume 同款注入。继续执行后 task_submit。")}
+    if not deliverable:
+        # v0.7.6 WS2：沿袭回执（「声称修订」与「正文未改」当场可分）
+        out["guidance"] += ("本代正文沿袭父稿未变更（deliverable_copied=true）；"
+                            "要改稿请传 deliverable_md 全文。")
     if plan_copied["steps"]:
         out["plan_copied"] = plan_copied
         if plan_copied["deps_dropped"]:
@@ -1044,6 +1108,10 @@ def _action_task_close(data: dict) -> dict:
 
 
 def _action_task_recent(data: dict) -> dict:
+    """最近任务列表。v0.7.6 6b 指针化（owner 拍板）：不再回吐 deliverable_md
+    全文——定位调用曾被单条 20KB+ 交付稿绑架响应（实测 81.6KB 稿→82.3KB），
+    行内代以 deliverable_chars；取稿走 task_get 专口，指引自足（照 0.7.2
+    fallback_pointer 先例）。task_get 不动（全文专口）。"""
     flow.ensure_schema()
     try:
         limit = int(data.get("limit") or 10)
@@ -1051,7 +1119,20 @@ def _action_task_recent(data: dict) -> dict:
         return {"ok": False, "error": "invalid_input", "field": "limit",
                 "reason": "limit 需是整数"}  # 评审轮2 P3-1：脏类型不再落 internal_error
     rows = flow.recent_tasks(limit)
-    return {"ok": True, "count": len(rows), "tasks": rows}
+    tasks = []
+    has_draft = False
+    for t in rows:
+        body = t.pop("deliverable_md", None) or ""
+        t["deliverable_chars"] = len(body)
+        if body:
+            has_draft = True
+        tasks.append(t)
+    out: dict = {"ok": True, "count": len(tasks), "tasks": tasks}
+    if has_draft:
+        out["deliverable_note"] = (
+            "task_recent 不回交付稿正文（0.7.6 指针化）；取稿全文 "
+            "twin(action=\"task_get\", data={\"task_id\": <id>}）")
+    return out
 
 
 def _action_task_get(data: dict) -> dict:
