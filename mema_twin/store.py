@@ -13,11 +13,18 @@ from . import db, taxonomy, tenant
 # 复用版本/rollback/镜像全套；画像派生自该受众的全部证据，不消耗证据。
 AUD_PREFIX = "aud-"
 
-# 键空间分派（v0.4 R0）：twin_prompt_versions 里只有真类型与受众画像伪类型两种；
-# playbook 不在本键空间（独立表 twin_playbooks），无需第三分支。pb- 前缀已在
-# validate_code_segment 保留（防 work_type code 撞 playbook 键名空间）。
+# 键空间分派（v0.4 R0；v0.8.0 加第三 kind）：twin_prompt_versions 里有真类型、
+# 受众画像伪类型、个人偏好层三种；playbook 不在本键空间（独立表
+# twin_playbooks）。pb- 前缀已在 validate_code_segment 保留。
 CODE_KIND_WORK_TYPE = "work_type"
 CODE_KIND_AUDIENCE_PROFILE = "audience_profile"
+# v0.8.0 通用规则层（owner 定义：个人对产出物的偏好，与受众正交，优先级最低）。
+# 单例保留码，不是 aud- 那种 N 实例前缀形态。
+CODE_KIND_GLOBAL_RULES = "global_rules"
+GLOBAL_CODE = "glb"
+# kind 登记表——classify_code 的真源；守卫测试遍历它断言语义谓词真值表，
+# 第四 kind 加进来若忘了配谓词会在测试里炸（R2-甲 D1），而非静默走错分支。
+CODE_KINDS = (CODE_KIND_WORK_TYPE, CODE_KIND_AUDIENCE_PROFILE, CODE_KIND_GLOBAL_RULES)
 
 
 def audience_profile_code(audience_code: str) -> str:
@@ -33,10 +40,35 @@ def split_audience_profile(work_type: str) -> str | None:
 
 
 def classify_code(code: str) -> str:
-    """伪类型分派单点：新增伪类型时在此扩展，替换散落的字符串特判（R0 收敛）。"""
+    """伪类型分派单点：新增伪类型时在此扩展，替换散落的字符串特判（R0 收敛）。
+    v0.8.0：三值。调用方**禁止**写 `classify_code(x) == CODE_KIND_WORK_TYPE`
+    字面比较——按语义用下方两个谓词（R1 实证：glb 当第三 kind 后，散落的
+    `==WORK_TYPE` 门会把它当外人——submit 永不消耗证据、void 不标 stale）。"""
+    if code == GLOBAL_CODE:
+        return CODE_KIND_GLOBAL_RULES
     return (CODE_KIND_AUDIENCE_PROFILE
             if split_audience_profile(code) is not None
             else CODE_KIND_WORK_TYPE)
+
+
+def _kind_of(code: str) -> str:
+    kind = classify_code(code)
+    if kind not in CODE_KINDS:
+        raise ValueError(f"unknown code kind {kind!r} for {code!r}——请在 CODE_KINDS 登记")
+    return kind
+
+
+def consumes_evidence(code: str) -> bool:
+    """submit 落版后 mark_compiled、void 时 _mark_persona_stale 的对象：
+    真类型 + 个人偏好层（两者都消耗证据，靠 uncompiled 信号驱动夜编）。
+    受众画像是派生不消耗（AR-2）。未知 kind 抛错，不静默返回 False。"""
+    return _kind_of(code) in (CODE_KIND_WORK_TYPE, CODE_KIND_GLOBAL_RULES)
+
+
+def is_real_work_type(code: str) -> bool:
+    """仅真类型：fallback donor 候选、跨类型 src 传导的扫描对象。
+    画像与个人偏好层都不是「工种」。未知 kind 抛错。"""
+    return _kind_of(code) == CODE_KIND_WORK_TYPE
 
 
 def _is_known_audience(conn: sqlite3.Connection, audience_code: str) -> bool:
@@ -144,6 +176,8 @@ def create_version(conn: sqlite3.Connection, work_type: str,
         # 受众画像伪类型（AR-1）：code 段必须是已知受众码，不走 work_type 枚举
         if not _is_known_audience(conn, aud_code):
             raise ValueError(f"unknown audience code: {aud_code!r}；画像码形如 aud-{aud_code}")
+    elif work_type == GLOBAL_CODE:
+        pass  # 个人偏好层单例：无后缀可校验（v0.8.0）
     elif not is_known_work_type(conn, work_type):
         raise ValueError(f"unknown work_type code: {work_type!r}；先 twin(action=\"taxonomy\") 查码或治理 pending")
     ids = [str(i) for i in (source_memory_ids or [])]

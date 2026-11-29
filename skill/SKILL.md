@@ -5,7 +5,7 @@ description: 个人分身：工作类偏好沉淀与 persona prompt 编译，经
 
 # mema-twin 使用引导
 
-> 对齐服务端 **v0.7.6**。动作全集、入参与基础语义以 `twin(action="help")` 为准——**调用动作前先查一次 help**；v0.6 起可单查省上下文：`twin(action="help", data={"topic":"<动作名>"})`（全量模式不变，会话内查一次即可）。本文件不复述入参。下文只写三样：何时用哪个动作的路由、执行门、help 未覆盖或与实测不符的口径。
+> 对齐服务端 **v0.8.0**。动作全集、入参与基础语义以 `twin(action="help")` 为准——**调用动作前先查一次 help**；v0.6 起可单查省上下文：`twin(action="help", data={"topic":"<动作名>"})`（全量模式不变，会话内查一次即可）。本文件不复述入参。下文只写三样：何时用哪个动作的路由、执行门、help 未覆盖或与实测不符的口径。
 > **夜间治理/编译会话不需要本 skill**：twin_nightly_compile 两支线与 compile/submit 编译口径在 `mema-twin-governance` skill（唯一真源），本文件只留指向它的路由。
 >
 > **v0.6 增量**：① `data` 顶层未知键会被硬拒（附 `allowed`/`did_you_mean`——拼写错键看报错即自纠）；② 新动作 `evidence`：void 前定位 memory_id 用（只读，不回正文）；③ resolve 支持 `tickets` 批量裁定（多维未命中一次裁完）；④ plan_set 可传 `start_first=true` 省一次首步打卡；⑤ compile 响应带 `source_ids_suggested`，submit 直接复制。
@@ -33,10 +33,11 @@ description: 个人分身：工作类偏好沉淀与 persona prompt 编译，经
 
 - **事件/事实/进展**（做了什么、何时交付、结论是什么）→ `memory.remember`
 - 先问可移植性：换宿主、换工具还成立吗？出现参数名、接口路径、调用步骤、报错处理、工具选路 → 不是规则，拆出去
-- **规则**（剩下的、不照做用户会打回的话）→ `twin(action="write")`，必带三字段 work_type / audience / purpose（选码见下节）。例外：工具名只是在说产物格式；你明确说过「以后动笔前都要这样做」的步骤（判据见下条）
+- **规则**（剩下的、不照做用户会打回的话）→ `twin(action="write")`，必带三字段 work_type / audience / purpose（选码见下节）。例外：工具名只是在说产物格式；你明确说过「以后动笔前都要这样做」的步骤（判据见下条）；owner 个人对产出物的偏好走 `scope="global"`（三字段全省，判据见下条）
 - **沉淀的是写法，不是业务口径**：换一个需求、或换一个项目仍适用、且非项目特有约定的产出物要求才 `twin.write`；本次需求的事实（字段/状态/权限模型、话术、决议）与项目特有的写法约定进交付物或 mema `memory.remember`；一条里混着就只写写法那半
 - **执行经验**（为某目的用哪个工具、失败怎么降级、哪一步做法值得沿用）→ 步骤 reflection（迁 done 时带，一个任务通常 0–2 条）或 tool_log(task_id, note)，夜间评估提炼进 playbook；不要 write。工具自身的参数用法 → 该工具的技能文档。助记：稿子会被打回的是规则，稿子没差、只是路走弯了的是 playbook
-- **不限工种的口径类要求** → `scope="audience"` 写一条；格式与结构类不进受众画像，确实多工种需要时逐工种写
+- **不限工种、对该受众都成立的口径类要求**（详略/口吻/禁忌）→ `scope="audience"` 写一条（受众=这东西给谁看）
+- **owner 个人对产出物的偏好**（格式与排版/写法习惯/措辞解释规则），换一个受众、换一个工种仍然成立 → `scope="global"` 写一条（三字段全省）。判据只问内容：把受众和工种都换掉，这条一个字都不用改吗？不用改 → 个人偏好；要改 → 按会变的那个维度写。例：表格表头灰底加粗 → 个人偏好；给领导的东西要简洁 → 受众级；周报按 star 结构写 → 工种级。拿不准才写当前工种并在收尾汇总提一句（个人偏好层优先级最低：工种 persona/受众画像另有规定时以它们为准，不报冲突不确认）
 - **禁止双写**：工作偏好 `twin.write` 自持（v0.5.0 起存 twin 自有库，不进 mema）；事件性事实仍走 mema `memory.remember`；同一条偏好不得同时写两处（拆分后 mema-twin 桶已冻结），也不要再同步到宿主的本地记忆文档/笔记。用时从 twin 取（task_start 自动注入，其他场景 `twin(action="get")`）
 - write 响应 `duplicate=true`（同 work_type 内容完全相同，词法去重）＝**幂等成功**——偏好已存在，勿重试、勿改写重发
 
@@ -44,20 +45,21 @@ description: 个人分身：工作类偏好沉淀与 persona prompt 编译，经
 
 - 用户修改/审阅了工作产物（PPT、文档、汇报、设计……）或显式要求沉淀工作偏好 → `twin(action="write")`。**合并沉淀**：同一任务的一系列修改汇总为少量高质量条目，不要每改一处就写一条；拿不准且复用价值不高的，不写；用户改的是业务口径而不是写法（需求方拍板、字段/列名更正），不写
   - 任务流内（执行/改稿/返工现场）沉淀带 `task_id`：缺省维度沿用该任务的三维度（task_start 已归一，不会写错桶；scope=audience 时不继承 work_type；显式传入优先，响应 dims_inherited 列出继承项）
-  - 响应 `cross_type_echo`+`echo_guidance`（软提示）：同一段文字已写在 ≥2 个其他工种——考虑改传 `scope="audience"` 写受众级一条，或确认逐工种都需要（格式与结构类仍逐工种写，不进受众画像）；一次性异常不写
+  - 响应 `cross_type_echo`+`echo_guidance`（软提示）：同一段文字已写在 ≥2 个其他工种——考虑改传 `scope="audience"` 写受众级一条，或确认逐工种都需要（格式与结构类若是 owner 个人偏好，经确认后 `scope="global"` 写一条并 void 工种级副本；依赖受众/工种的仍逐工种写）；一次性异常不写
   - 交付稿的**采纳 / 忽略 / 要求修改**等隐式行为同样是偏好信号，一并观察沉淀（判据同上）；一次性异常不写，业务口径修订不写
 - 用户表述是「对该受众的通用要求」（如"给领导的东西都要简洁白话"，不限工作类型）→ write 传 `scope="audience"`（work_type 省略）：落为受众级偏好，夜间自动抽象进该受众画像，对该受众的任何任务开工时自动注入（audience_profile_md / 雏形）
+- 用户表述是**个人对产出物的偏好**（"我所有文档的表格表头都要灰底加粗"——换受众、换工种仍成立）→ write 传 `scope="global"`（三字段全省）：落为个人偏好层证据（glb），夜间自动编入 `global_rules_md`，所有任务开工时恒注（缺省底色，优先级最低）。判据：把受众和工种都换掉这条一个字不用改。**不要当场反问确认**（owner 2026-11-29 拍板：默认以 persona 为主，拿不准写工种级并在收尾汇总提一句）
 - 用户**重复强调**已沉淀过的偏好（同一件事说了第二遍）→ 检查它的 scope：若此前只沉淀在单个工作类型下，当场确认"是否对该受众都适用"，是则按上一条补写受众级沉淀
-- 开始一件工作类产出任务（先于 plan、先于动手）→ `twin(action="task_start")`：建档并注入该工作性质的分身 prompt，严格按其中的偏好/结构/前置清单执行；材料不齐全按前置清单向用户确认或要求补齐；进行中任务自动让位
+- 开始一件工作类产出任务（先于 plan、先于动手）→ `twin(action="task_start")`：建档并注入该工作性质的分身 prompt，严格按其中的偏好/结构/前置清单执行——例外：`global_rules_md`（个人偏好层）是缺省底色，与本工种 persona、`audience_profile_md` 或你当场的指示对同一点另有规定时以后者为准，不报冲突、不确认；材料不齐全按前置清单向用户确认或要求补齐；进行中任务自动让位
   - 带 audience 时另注该受众画像（audience_profile_md，通用口径参考，格式结构以本类型为准）
   - 响应 `persona_supplement`：该 work_type **尚未编译**的偏好增补（上限 10 条），与 persona prompt 冲突时**以增补为准**（增补比已落版 prompt 新）
   - 响应 `playbook_md`（active playbook 注入，work_type → global 两级回退）：执行经验参考（**advisory 不是命令**），与实际工具环境冲突时按实际环境执行，降级/偏差用 tool_log 记录。**连续性分级**：同宿主轻注入（全文 + 近期验证提示），换宿主重注入（+ 降级链提示，仅未传 tools 时附 `available_tools_required`）。工具面板比对结果看 note 末尾 + 字段（0.7.5 起三态）：传了 `available_tools` 且面板比对执行后 → 回执「已按本宿主工具面板比对」+ `available_tools_checked=true`，有缺口见 `tool_gap`（修缺口走条目内降级链 + tool_log；无缺口=面板均已在场，无需再传）；没传 → `available_tools_required=true`（字面义：本次确实没传）+ note 末尾劝传，下次 task_start 补传即可；两键皆无 = 面板比对未执行（playbook 无工具面板条目）或无 playbook 注入
-- 响应带 `fallback_persona_md`（v0.4.5 同域 fallback；0.7.2 起分两档）：本工种有在世证据但尚无专属 persona → 给同域最成熟工种的 persona 垫底——**格式与结构层可参考**；有更权威的格式来源（用户模板/公司规范/行业惯例）以权威为准，此参考降级为风格详略参考；**内容与业务规则不适用**。同域其他候选在 note 里，按任务语义判断更相关可 `twin(action="get")` 取该工种全文（`fallback_from` 标注 donor 工种/版本/活证据数）。零证据新工种 → 不注全文（同域模板口径可能不适用），只回 `fallback_pointer` 指针 + `fallback_persona_note`（含 donor 与 get 指路；note 另含**首单结构骨架引导**：先出骨架请用户确认再展开，别按臆测模板整篇写完）——拿到指针就按 note 的 get 路径自取参考或按骨架引导做，别把字段缺席当故障
+- 本工种尚无专属 persona 时（v0.8.0 Q4 起）**不再注同域 donor 全文**：有在世证据 → 证据原文 `persona_supplement` + 个人偏好层（格式缺省由它承担）；零证据新工种 → 只回 `fallback_pointer` 指针 + `fallback_persona_note`（含 donor 与 get 指路、格式缺省先按个人偏好层、**首单结构骨架引导**：先出骨架请用户确认再展开，别按臆测模板整篇写完）——拿到指针就按 note 的 get 路径自取参考或按骨架引导做，别把字段缺席当故障
 - 建档后走计划流（详见「执行流」）：`plan_set` 建步骤 → `step_update` 打卡 → 计划有变 `plan_revise`；会话级 todo 用 `twin(action="todo")` 读写
 - 走了非常规工具路径（失败/重试/降级、首次打通的新路子）→ `twin(action="tool_log")`（口径见「执行流」）
 - 查任务 → `twin(action="task_recent")` / `twin(action="task_get")`；**task_recent 不回交付稿正文**（0.7.6 指针化：行内只有 `deliverable_chars`，响应附取稿指引，这是省略不是出错）——要交付稿全文走 `task_get(task_id=…)` 专口
 - 交付稿完成 → `twin(action="task_submit")` 即收口（submit 是终点，无评审环；交付稿落盘 `deliverables/task-<id>.md` 留档）。**收口门**：建档任务的未闭环步骤会被整笔打回（附 open_steps 清单），逐条对账打卡后再交；**一次往返收口**（v0.4.7）：task_submit 直接带 `steps`（同 step_update 批量结构，须属本任务）先补打卡再收口——被拒时响应带 `steps_applied`（打卡已落库、幂等），按 open_steps 补齐直接重交即可，无需重新打卡；响应 `steps_reflection_not_written`＝补打卡中 reflection 未写入的条数（步骤已 done，补 step_update 无效）——这些反思改走 `tool_log(task_id, note)`；用户看过稿子后的修改意见按**合并沉淀**口径走 twin.write（写法类才写）
-- 要返工改稿 → `twin(action="task_revise")`（仅 submitted；brief/deliverable_md/revision_reason 至少其一）。revise 不恢复 todos，但会按 task_resume 同款重注入分身（persona + 未编译增补 + 受众画像 + playbook，v0.4.8 起；含无专属 persona 时的 fallback，同款两档）；子任务回 planning 重走并记 lineage：parent_task_id + iteration 递增，未完结步骤深拷贝到新 task_id
+- 要返工改稿 → `twin(action="task_revise")`（仅 submitted；brief/deliverable_md/revision_reason 至少其一）。revise 不恢复 todos，但会按 task_resume 同款重注入分身（persona + 未编译增补 + 受众画像 + 个人偏好层 + playbook，v0.4.8 起；含无专属 persona 时的 fallback，v0.8.0 Q4 后仅零证据指针档）；子任务回 planning 重走并记 lineage：parent_task_id + iteration 递增，未完结步骤深拷贝到新 task_id
 - 中断/隔日继续 → `twin(action="task_resume")`（仅进行中 planning，自动恢复 todos 并再注入分身，同样带 persona_supplement 与 fallback——两档口径同上文 fallback 条）；不再做的进行中任务用 `twin(action="task_close")` 显式关闭（**关闭前先经用户确认**，不要自行清理）；失败必须显式标 `outcome=failed`（缺省 superseded），否则结果列与未完成任务无法区分
 - **同会话重复注入省 token**：同一会话再次 task_start/task_resume/task_revise 同 work_type，且上文注入返回的 persona_version 仍在场（未被上下文压缩）→ 传 `have_persona_version=<上文版本号>`，版本未变则不再重复注入全文；上文不可见就**不要传**（服务端会照常全文注入，宁可重复不可缺席）——**尤其 revise：跨会话返工是常态，别从任务行抄 persona_version 当 have 申报**（会短路掉全文注入，分身缺席）
 - **同会话第二次建档起 task_start 不回 `guidance`（v0.6.7 起）**：这是**省略不是出错**——task_id、persona 注入、persona_supplement、playbook 等其余字段照常返回，不要重试、不要当接口异常排查；首次建档仍带 guidance。
@@ -67,10 +69,11 @@ description: 个人分身：工作类偏好沉淀与 persona prompt 编译，经
 - 响应带 `twin_notices`（**升级提示**）：按其 agent_instruction 告知用户**一次**，不自动升级、不重复提醒（比对 GitHub 版本，同版本 7 天抑制；`MEMA_TWIN_UPDATE_CHECK=0` 可关）
 - 用户明确要求更新分身 → **开一次性独立会话按 `mema-twin-governance` skill 执行 compile→submit**（编译口径、硬预算自检、冲突裁定全在那；会话隔离是避免新旧 persona 冲突的唯一硬手段，勿在同一会话继续交付任务）。用户要求在当前会话整理就直接执行；强模型建议提一次即可，不要反复劝说换会话。夜间定时任务自动执行同一 skill，不在本文件展开
 - 手动补评估/落执行经验（非夜间）→ `task_evaluate` → `playbook_submit`，溯源与落版口径同 `mema-twin-governance` skill
+- 整理个人偏好（owner 说「整理一下我的个人偏好」或个人偏好层首版播种）→ `compile(work_type="glb")` → `submit(work_type="glb", …)`（预算 2000 字符/20 条，产物首行固定让位头，判为不入的证据 id 照抄进 source_ids 并列晨报建议作废）
 - playbook 需回退 → `twin(action="playbook_rollback")`：`key` 必填，`version` 省略回上一版；零阻力、不删历史（语义同 persona `rollback`）
-- 冲突裁定"新替旧/撤销新写的"的执行动作是 `twin(action="void")`：行级作废、全链路排除、不可逆；曾入编译的证据会自动触发该类型夜间重编剔除该条款（响应 `persona_stale=true` 显式标记）；受众级证据作废会改变证据计数 → 触发画像重抽象（响应 `audience_stale` 列出受众）。memory_id 未知先 `twin(action="evidence")` 列索引（v0.6：按 status/work_type 过滤，不回正文全文）
+- 冲突裁定"新替旧/撤销新写的"的执行动作是 `twin(action="void")`：行级作废、全链路排除、不可逆；曾入编译的证据会自动触发该类型夜间重编剔除该条款（响应 `persona_stale=true` 显式标记；个人偏好层 glb 证据同款，警示走 `global_rules_stale_notice`）；受众级证据作废会改变证据计数 → 触发画像重抽象（响应 `audience_stale` 列出受众）。memory_id 未知先 `twin(action="evidence")` 列索引（v0.6：按 status/work_type 过滤，不回正文全文）
 - `write` 的 `client` 填宿主标识（如 kimi / zcode；HTTP 接入时若头里已带 `X-Mema-Client` 则无需再传）
-- `status` 稳定带 `plan_stats`，键名全集：tasks_total / tasks_planned / steps_total / steps_failed / steps_skipped / steps_backfilled / open_blocking_questions / tasks_unevaluated / tasks_submitted / submitted_with_plan（采纳率=后者÷前者，分母 0 无读数；历史 submitted 会稀释，看增量任务）/ tool_usage_total / tool_usage_fail / playbooks（0.7.6 起带 size_chars/over_budget/rule_count；global 回退注入时 `playbook_key="global"`）/ **notes**（各关键字段一句话口径）/ **audit**（v0.4.6 起 action 级调用审计：total/failed/unreachable/fail_rate/last_24h/top_actions，`MEMA_TWIN_AUDIT=0` 关闭；unreachable 为 v0.4 历史冻结值，v0.5.0 起不再新增）/ **playbook_rejected**（明细数组 `[{key,count,last_check,last_at}]`，按 key 记落版被拒）
+- `status` 稳定带 `plan_stats`，键名全集：tasks_total / tasks_planned / steps_total / steps_failed / steps_skipped / steps_backfilled / open_blocking_questions / tasks_unevaluated / tasks_submitted / submitted_with_plan（采纳率=后者÷前者，分母 0 无读数；历史 submitted 会稀释，看增量任务）/ tool_usage_total / tool_usage_fail / playbooks（0.7.6 起带 size_chars/over_budget/rule_count；global 回退注入时 `playbook_key="global"`）/ **notes**（各关键字段一句话口径）/ **global_rules**（个人偏好层 version/size_chars/over_budget/evidence_count，桶全空不出键）/ **global_candidates**（跨工种词法同文候选，辅助面——已分叉措辞的副本机器找不到）/ **audit**（v0.4.6 起 action 级调用审计：total/failed/unreachable/fail_rate/last_24h/top_actions，`MEMA_TWIN_AUDIT=0` 关闭；unreachable 为 v0.4 历史冻结值，v0.5.0 起不再新增）/ **playbook_rejected**（明细数组 `[{key,count,last_check,last_at}]`，按 key 记落版被拒）
   - 顶层 `nightly_rejected` 才是「夜间拒绝落版计数」（键缺席即 0）；`plan_stats.playbook_rejected` 是**数组不是计数**，别按数字读
   - **status 判空**：`uncompiled` / `audience_stale` 返回 `{}`，`persona_stale` / `nightly_rejected` 是**键缺席**即空；plan_stats **可能整桶缺席**（仅 status 内部软失败时缺席，空库仍返回全零桶），其 `audit` / `playbook_rejected` 同理按「键缺席 或 空容器」处理——一律等价处理，别因为没看到键就以为字段缺失或去查源码
   - **版本明细只回当前行（v0.6.7 起）**：各类型 `versions` 数组只含 active 当前版本，**不是历史丢失**；历史版本经 `twin(action="get", data={"work_type": ..., "version": N})` 按需查（带 version 时不附未编译增补）。

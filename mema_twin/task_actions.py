@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from . import db, exec_actions, flow, identity, normalize, store, taxonomy
+from . import db, exec_actions, flow, identity, normalize, store, taxonomy, templates
 from .compile_actions import _read_evidence_rows
 
 
@@ -252,7 +252,9 @@ def _persona_injection(persona: dict | None, have: int | None) -> dict:
             "persona_version": cur,
             "persona_unchanged": True,
             "hint": (f"persona v{cur} 与本会话此前注入一致，沿用上文即可；"
-                     "若上文不可见（已被压缩），twin(action=\"get\") 取全文"),
+                     "若上文不可见（已被压缩），twin(action=\"get\") 取全文；"
+                     "个人偏好层（缺省底色，优先级最低）见 twin(action=\"get\", "
+                     "data={\"work_type\": \"glb\"})"),
         }
         out.update(stale)
         return out
@@ -261,6 +263,129 @@ def _persona_injection(persona: dict | None, have: int | None) -> dict:
         out["note"] = f"persona 版本已从 v{have} 变更为 v{cur}，以本次注入为准"
     out.update(stale)
     return out
+
+
+# ---- v0.8.0 个人偏好层注入（三入口无条件恒注；§1.3 让位声明全覆盖）----
+
+# 未编译 glb 增补上限：总预算才 20 条，10 条未编译等于半层（R2-甲 X3）；
+# 字符帽 2000 与层预算同量——最坏叠加不突破「每单 ≤2000」陈述
+GLOBAL_RULES_SUPPLEMENT_MAX = 5
+_GLOBAL_SUPP_CHARS_CAP = 2000
+
+
+def _global_rules_stale_notice(code: str, version) -> dict:
+    """个人偏好层 stale 警示——独立键（复用 persona_stale_notice 会与工种同名键
+    互相覆盖，「persona vN」措辞对 glb 失真，R2-乙 8c）；两分支都带（6e 先例）。"""
+    raw = flow.get_meta(f"persona_stale:{code}")
+    if not raw:
+        return {}
+    try:
+        rec = json.loads(raw)
+    except (ValueError, TypeError):
+        rec = {}
+    voided = rec.get("voided") if isinstance(rec, dict) else None
+    if not voided:
+        return {}
+    ver_txt = f"v{version} " if version is not None else ""
+    return {"global_rules_stale_notice": (
+        f"个人偏好 {ver_txt}尚含已作废条款（voided: {voided}）待重编——"
+        "对应条款不得视为有效，以 owner 当前指示为准")}
+
+
+def _global_rules_supplement_payload(rec: dict | None) -> dict:
+    """未编译 glb 证据增补（v0.8.0）：恒附（有编译版后新写的未编译证据在夜编前
+    也可见）、独立键（绝不混进 persona_supplement——否则双注）、帽 5 条/2000
+    字符、三态 note 句尾接让位声明 + 「未经编译」提示（原文没经过编译规则约束）。"""
+    conn = db.connect()
+    try:
+        rows = db.uncompiled_evidence(conn, store.GLOBAL_CODE)
+    finally:
+        conn.close()
+    if not rows:
+        return {}
+    total = len(rows)
+    rows = rows[-GLOBAL_RULES_SUPPLEMENT_MAX:]  # ORDER BY id：尾部即最新
+    evidence, skipped = _read_evidence_rows(rows)
+    if not evidence:
+        return {"global_rules_supplement_skipped": skipped} if skipped else {}
+    kept: list[dict] = []
+    used = 0
+    for e in evidence:
+        n = len(e.get("content") or "")
+        if kept and used + n > _GLOBAL_SUPP_CHARS_CAP:
+            break
+        kept.append(e)
+        used += n
+    evidence = kept
+    if rec is not None and rec.get("version") is not None:
+        note = (f"以下为尚未被个人偏好 v{rec['version']} 吸收的偏好（未经编译，"
+                f"原文直注），与 v{rec['version']} 冲突时以增补为准；")
+    elif rec is not None:  # 镜像降级无版本身份
+        note = "以下为尚未被当前个人偏好吸收的偏好（未经编译，原文直注）；"
+    else:
+        note = "尚无编译版个人偏好，以下为已沉淀的个人偏好（未经编译，原文直注），按其执行；"
+    if total > len(evidence):
+        note += f"另有 {total - len(evidence)} 条更早的未编译个人偏好未带上，建议 compile(work_type=\"glb\") 整理；"
+    note += "均为个人偏好层（缺省底色，优先级最低）：工种 persona / 受众画像 / owner 当场指示对同一点另有规定时以它们为准，不报冲突、不确认。"
+    out = {"global_rules_supplement": evidence,
+           "global_rules_supplement_note": note}
+    if skipped:
+        out["global_rules_supplement_skipped"] = skipped
+    return out
+
+
+def _global_rules_payload(rec: dict | None,
+                          have_global_rules_version=None) -> dict:
+    """个人偏好层注入（v0.8.0）：三入口无条件恒注，画像之后 persona 之前。
+    全文/短路/变更三态（#895 have_persona_version 同款范式——脏值硬拒在入口
+    coercion，这里只处理申报语义）；stale notice 两分支都带；note 让位声明是
+    §1.3 的落地（覆盖时沉默让位，不报冲突不确认）。失败模式全软：忘传/传错/
+    镜像降级一律回落全文，绝不静默缺席（宁重复不缺席）。"""
+    conn = db.connect()
+    try:
+        rec_ = rec if rec is not None else store.get_active(conn, store.GLOBAL_CODE)
+    finally:
+        conn.close()
+    if rec_ is None or not (rec_.get("prompt_md") or "").strip():
+        return {}
+    cur = rec_.get("version")
+    declarable = (not rec_.get("from_mirror") and cur is not None
+                  and have_global_rules_version is not None)
+    if declarable and have_global_rules_version == cur:
+        out = {"global_rules_version": cur, "global_rules_unchanged": True,
+               "global_rules_note": (
+                   f"个人偏好 v{cur} 与此前注入一致，沿用上文即可；"
+                   + templates.GLOBAL_RULES_NOTE
+                   + "上文不可见时 twin(action=\"get\", data={\"work_type\": \"glb\"}) 取全文")}
+        out.update(_global_rules_stale_notice(store.GLOBAL_CODE, cur))
+        return out
+    out = {"global_rules_version": cur,
+           "global_rules_md": rec_["prompt_md"],
+           "global_rules_note": templates.GLOBAL_RULES_NOTE}
+    if declarable and have_global_rules_version != cur:
+        # 变更句并入 global_rules_note（R2-甲 W3：裸 note 会被后注入的 persona note 覆盖）
+        out["global_rules_note"] = (
+            f"个人偏好已从 v{have_global_rules_version} 变更为 v{cur}，以本次注入为准；"
+            + templates.GLOBAL_RULES_NOTE)
+    out.update(_global_rules_stale_notice(store.GLOBAL_CODE, cur))
+    return out
+
+
+def _coerce_have_glb_version(data: dict):
+    """have_global_rules_version 矫正：int / 数字串（照 _coerce_have_version
+    先例 #895），缺省 None，脏值抛 ValueError 由调用方组 invalid_input 硬拒。"""
+    v = data.get("have_global_rules_version")
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, str)):
+        raise ValueError(f"invalid have_global_rules_version: {v!r}")
+    try:
+        n = int(v)
+    except ValueError as e:
+        raise ValueError(f"invalid have_global_rules_version: {v!r}") from e
+    if n < 0 or n > 2**63 - 1:
+        raise ValueError(f"invalid have_global_rules_version: {v!r}")
+    return n
 
 
 # 未编译增补上限（#905-②拍板：10 条）：夜间任务收口后增补 ≤1 天写入量，
@@ -340,11 +465,14 @@ def _wt_label_zh(conn, code: str) -> str:
 
 
 def _fallback_payload(code: str | None) -> dict:
-    """F4 同域 fallback 注入（#956 拍板）：本工种无专属 persona 时，注入同 domain
-    最成熟工种（活证据最多，tie-break：证据数→版本→code 字典序最大）的 active
-    persona 全文 + 其余候选身份摘要 + 降级声明。agent 只裁怎么用不裁要不要
-    （硬返回）；专属落版（含 mirror 降级读到）即自动退出——本函数只在
-    persona 为 None 的分支被调用。自管连接（照 _supplement_payload 先例）。"""
+    """F4 同域 fallback——v0.8.0 Q4（owner 拍板）后**只剩零证据指针档**：
+    「没编译也不该拿域垫底模板，就把没编译成 persona 的那几条规则整体给出来」
+    ——有证据档的垫底全文注入已删（donor 全文是 #956 为「格式偏好无跨工种落点」
+    打的补丁，该洞现由个人偏好层填；它是 dom- 域画像的同构简化版，owner 删
+    dom- 的理由同样适用）。现状两档：0 在世证据 → 指针（0.7.2 拍板不变，
+    格式缺省先按个人偏好层，donor 只补未涉及处）；有证据 → {}（证据原文已由
+    persona_supplement 注入 + 个人偏好层恒注）。本函数只在 persona 为 None 的
+    分支被调用。自管连接（照 _supplement_payload 先例）。"""
     if not code:
         return {}
     conn = db.connect()
@@ -358,7 +486,7 @@ def _fallback_payload(code: str | None) -> dict:
             " ORDER BY work_type, version").fetchall()
         best: dict[str, dict] = {}  # work_type -> 最高版本行（病态双 active 去重）
         for r in rows:
-            if store.classify_code(r["work_type"]) != store.CODE_KIND_WORK_TYPE:
+            if not store.is_real_work_type(r["work_type"]):
                 continue
             if not (r["prompt_md"] or "").strip():
                 continue  # 空正文 donor 无垫底价值（轮2 P3-2，仅库腐化可达）
@@ -380,63 +508,24 @@ def _fallback_payload(code: str | None) -> dict:
         donor_w = max(cands,
                       key=lambda w: (counts.get(w, 0), int(cands[w]["version"]), w))
         donor = cands[donor_w]
-        donor_n = counts.get(donor_w, 0)
-        # v0.7.6 6e/G4：donor 全文垫底同样不得隐藏作废条款——查 meta 后在 note
-        # 附警示（指针档不注全文、不受影响；随落版清 meta 自然消失）
-        donor_stale_raw = flow.get_meta(f"persona_stale:{donor_w}")
-        donor_stale_ids = None
-        if donor_stale_raw:
-            try:
-                _rec = json.loads(donor_stale_raw)
-            except (ValueError, TypeError):
-                _rec = {}
-            if isinstance(_rec, dict):
-                donor_stale_ids = _rec.get("voided")
-        # v0.7.2 F3：全新工种（0 在世证据）不注入全文垫底——同域模板口径可能
-        # 不适用（jingleAI 实测 test_report 被注 meeting_minutes 全文），只给
-        # 指针不失真；有在世证据（类型在积累）才维持全文。donor 信息保留在
-        # 指针与 note（自足：上下文压缩后仍知 get 谁，照 v0.6.9 指针先例）。
-        if not db.alive_evidence(conn, code):
-            ptr_note = (
-                f"本工种（{_wt_label_zh(conn, code)}）尚无 persona 与在世证据，未注入"
-                f"同域工种「{_wt_label_zh(conn, donor_w)}（{donor_w}）」v{donor['version']}"
-                f"的垫底模板——其口径可能不适用本工种；确需格式参考可 "
-                f'twin(action="get", data={{"work_type": "{donor_w}"}}) 取全文，'
-                "业务口径以本任务为准。本工种攒够证据后会有专属 persona。"
-                "首单建议先产出结构骨架（章节/要素清单）请用户确认，再展开全文"
-                "——避免按臆测模板整篇写完返工。")
-            return {"fallback_pointer": {"work_type": donor_w,
-                                         "version": int(donor["version"]),
-                                         "domain": my_domain},
-                    "fallback_persona_note": ptr_note}
-        others = sorted((w for w in cands if w != donor_w),
-                        key=lambda w: (-counts.get(w, 0), -int(cands[w]["version"]), w))
-        note = (
-            f"以下为同域工种「{_wt_label_zh(conn, donor_w)}（{donor_w}）」的 persona"
-            f" v{donor['version']}，作为本工种尚无专属规则时的垫底参考"
-            f"（活证据 {donor_n} 条，同域最成熟）。\n"
-            "此参考仅为本工种无专属规则时的垫底：格式与结构层可参考；若本任务存在"
-            "更权威格式来源（用户提供的模板/公司官方规范/行业惯例），以权威来源为准，"
-            "本参考降级为风格与详略参考；内容与业务规则不适用。\n"
-            "优先级：本类型的增补/画像口径 > 此参考的格式结构。")
-        if donor_stale_ids:
-            note += (f"\n注意：donor v{donor['version']} 尚含已作废条款"
-                     f"（voided: {donor_stale_ids}）待重编——对应条款不得视为有效。")
-        if others:
-            lines = "\n".join(
-                f"- {_wt_label_zh(conn, w)}（{w}）v{cands[w]['version']}"
-                f"，活证据 {counts.get(w, 0)} 条" for w in others)
-            note += (f"\n同域其他可参考（各一行）：\n{lines}\n按任务语义判断哪个更相关，可 "
-                     f'twin(action="get", data={{"work_type": "<该工种 code>"}}) '
-                     "取其全文。本工种攒够证据后会有专属 persona，届时此垫底自动退出。")
-        else:
-            note += "\n本工种攒够证据后会有专属 persona，届时此垫底自动退出。"
-        return {
-            "fallback_persona_md": donor["prompt_md"] or "",
-            "fallback_from": {"work_type": donor_w, "version": int(donor["version"]),
-                              "evidence_count": donor_n},
-            "fallback_persona_note": note,
-        }
+        # v0.7.2 F3 + v0.8.0 Q4：两档合并为一档——0 在世证据 → 指针（donor 信息
+        # 自足：上下文压缩后仍知 get 谁，照 v0.6.9 指针先例）；有证据 → {}（证据
+        # 原文已由 persona_supplement 注入，donor 全文不再垫底）
+        if db.alive_evidence(conn, code):
+            return {}
+        ptr_note = (
+            f"本工种（{_wt_label_zh(conn, code)}）尚无 persona 与在世证据，未注入"
+            f"同域工种「{_wt_label_zh(conn, donor_w)}（{donor_w}）」v{donor['version']}"
+            f"的垫底模板——其口径可能不适用本工种；格式缺省先按个人偏好层"
+            f"（global_rules，缺省底色）执行，donor 只补其未涉及处；确需格式参考可 "
+            f'twin(action="get", data={{"work_type": "{donor_w}"}}) 取全文，'
+            "业务口径以本任务为准。本工种攒够证据后会有专属 persona。"
+            "首单建议先产出结构骨架（章节/要素清单）请用户确认，再展开全文"
+            "——避免按臆测模板整篇写完返工。")
+        return {"fallback_pointer": {"work_type": donor_w,
+                                     "version": int(donor["version"]),
+                                     "domain": my_domain},
+                "fallback_persona_note": ptr_note}
     finally:
         conn.close()
 
@@ -475,7 +564,8 @@ def _audience_payload(audience: str | None, exclude_work_type: str | None,
                    "audience_profile_note": (
                        f"以上为对当前受众的通用口径{tag}：口径/详略/禁忌类可参考，"
                        "格式与结构以本类型为准；冲突时优先级：本类型增补 > 类型 persona > "
-                       "受众画像（若会话中后续注入更高版本画像，以更新者为准）；"
+                       "受众画像 > 个人偏好层（global_rules，最低）（若会话中后续注入"
+                       "更高版本画像，以更新者为准）；"
                        "若上文不可见（已被上下文压缩），twin(action=\"get\", data="
                        f"{{\"work_type\": \"aud-{audience}\"}}) 取全文")}
 
@@ -499,7 +589,9 @@ def _audience_payload(audience: str | None, exclude_work_type: str | None,
            "audience_profile_note": (
                "尚无该受众画像，以下为对同一受众的其他产出沉淀（含受众级偏好，"
                "可能与增补内容重叠，重叠时以增补为准）：口径/详略/禁忌类可参考，"
-               "格式与结构以本任务所属类型为准；冲突时该类型的增补/persona 优先")}
+               "格式与结构以本任务所属类型为准；冲突时该类型的增补/persona 优先。"
+               "雏形不是本类型规则，格式不以雏形为准；本类型无规定时按个人偏好层"
+               "（global_rules，缺省底色）")}
     if skipped:
         out["audience_profile_skipped"] = skipped
     return out
@@ -519,6 +611,11 @@ def _action_task_start(data: dict) -> dict:
     except ValueError as e:
         return {"ok": False, "error": "invalid_input",
                 "field": "have_persona_version", "reason": str(e)}
+    try:
+        have_glb = _coerce_have_glb_version(data)
+    except ValueError as e:
+        return {"ok": False, "error": "invalid_input",
+                "field": "have_global_rules_version", "reason": str(e)}
     try:
         have_auds = _coerce_have_audience_versions(data)
     except ValueError as e:
@@ -614,19 +711,24 @@ def _action_task_start(data: dict) -> dict:
     aud_code = aud_dim.get("code") if aud_dim.get("ok") else None
     if aud_code:
         out.update(_audience_payload(aud_code, code, have_audience_versions=have_auds))
+    # v0.8.0 个人偏好层：三入口无条件恒注（画像之后 persona 之前），任何分支都进场
+    out.update(_global_rules_payload(None, have_glb))
     if persona:
         out.update(_persona_injection(persona, have))
         out.update(supplement)
     elif supplement:
-        # 空 persona 分支（#905-A 拍板：给）：原始证据当雏形注入，第一天就有分身效果
+        # 空 persona 分支（#905-A 拍板：给）：原始证据当雏形注入，第一天就有分身效果。
+        # v0.8.0 Q4（owner 拍板）：不再注同域 donor 全文——「没编译也不该拿域垫底
+        # 模板，就把没编译成 persona 的那几条规则整体给出来」；格式缺省由个人偏好
+        # 层承担，该档=上方雏形 + 个人偏好层
         out.update(supplement)
-        out["hint"] = ("该工作性质尚无编译版 persona，本次按上方已沉淀偏好执行；"
-                       "积累后可 twin(action=\"compile\") 生成 v1")
-        # F4 同域 fallback（#956 拍板）：无专属 persona 时垫底参考注入（硬返回）
-        out.update(_fallback_payload(code))
+        out["hint"] = ("该工作性质尚无编译版 persona，本次按上方已沉淀偏好与个人偏好层"
+                       "执行；积累后可 twin(action=\"compile\") 生成 v1")
     else:
-        out["hint"] = ("该工作性质尚无 persona prompt；可先喂历史产出物或积累偏好后 "
-                       "twin(action=\"compile\") 生成，本次按通用标准执行")
+        cond = "按个人偏好层与通用标准执行" if out.get("global_rules_md") else "本次按通用标准执行"
+        out["hint"] = (f"该工作性质尚无 persona prompt；可先喂历史产出物或积累偏好后 "
+                       f"twin(action=\"compile\") 生成，{cond}")
+        # 零证据档维持 0.7.2 指针化（Q4 只砍有证据档的 donor 全文）
         out.update(_fallback_payload(code))
     # playbook 注入（v0.4 P3）：本类型 → global 两级回退，连续性分级
     pb_conn = db.connect()
@@ -799,6 +901,11 @@ def _action_task_resume(data: dict) -> dict:
         return {"ok": False, "error": "invalid_input",
                 "field": "have_persona_version", "reason": str(e)}
     try:
+        have_glb = _coerce_have_glb_version(data)
+    except ValueError as e:
+        return {"ok": False, "error": "invalid_input",
+                "field": "have_global_rules_version", "reason": str(e)}
+    try:
         have_auds = _coerce_have_audience_versions(data)
     except ValueError as e:
         return {"ok": False, "error": "invalid_input",
@@ -881,15 +988,18 @@ def _action_task_resume(data: dict) -> dict:
     if aud_code:
         out.update(_audience_payload(aud_code, resume_code,
                                      have_audience_versions=have_auds))
+    # v0.8.0 个人偏好层：三入口无条件恒注（画像之后 persona 之前）
+    out.update(_global_rules_payload(None, have_glb))
     if persona:
         out.update(_persona_injection(persona, have))
         out.update(supplement)
     elif supplement:
         out.update(supplement)
-        out["hint"] = "该工作性质尚无编译版 persona，按上方已沉淀偏好执行；可 compile 生成 v1"
-        out.update(_fallback_payload(resume_code))
+        out["hint"] = ("该工作性质尚无编译版 persona，按上方已沉淀偏好与个人偏好层执行；"
+                       "可 compile 生成 v1（v0.8.0 Q4：不再注同域 donor 全文）")
     else:
-        out["hint"] = "该工作性质尚无 persona prompt；可先 compile 生成或按通用标准执行"
+        cond = "按个人偏好层与通用标准执行" if out.get("global_rules_md") else "按通用标准执行"
+        out["hint"] = f"该工作性质尚无 persona prompt；可先 compile 生成或{cond}"
         out.update(_fallback_payload(resume_code))
     # playbook 注入（v0.4 P3）：available_tools 缺省沿用建档时的自报（任务行）
     pb_data = dict(data)
@@ -932,6 +1042,11 @@ def _action_task_revise(data: dict) -> dict:
     except ValueError as e:
         return {"ok": False, "error": "invalid_input",
                 "field": "have_persona_version", "reason": str(e)}
+    try:
+        have_glb = _coerce_have_glb_version(data)
+    except ValueError as e:
+        return {"ok": False, "error": "invalid_input",
+                "field": "have_global_rules_version", "reason": str(e)}
     try:
         have_auds = _coerce_have_audience_versions(data)
     except ValueError as e:
@@ -1042,16 +1157,18 @@ def _action_task_revise(data: dict) -> dict:
     if aud_code:
         out.update(_audience_payload(aud_code, code,
                                      have_audience_versions=have_auds))
+    # v0.8.0 个人偏好层：三入口无条件恒注（画像之后 persona 之前）
+    out.update(_global_rules_payload(None, have_glb))
     if persona:
         out.update(_persona_injection(persona, have))
         out.update(supplement)
     elif supplement:
         out.update(supplement)
-        out["hint"] = ("该工作性质尚无编译版 persona，按上方已沉淀偏好执行；"
-                       "可 compile 生成 v1")
-        out.update(_fallback_payload(code))
+        out["hint"] = ("该工作性质尚无编译版 persona，按上方已沉淀偏好与个人偏好层执行；"
+                       "可 compile 生成 v1（v0.8.0 Q4：不再注同域 donor 全文）")
     else:
-        out["hint"] = ("该工作性质尚无 persona prompt；可先 compile 生成或按通用标准执行")
+        cond = "按个人偏好层与通用标准执行" if out.get("global_rules_md") else "按通用标准执行"
+        out["hint"] = (f"该工作性质尚无 persona prompt；可先 compile 生成或{cond}")
         out.update(_fallback_payload(code))
     # playbook 注入（v0.4 P3）：available_tools 缺省沿用父任务行自报（容错同 resume）
     pb_data = dict(data)

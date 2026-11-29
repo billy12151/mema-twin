@@ -20,6 +20,10 @@ from .pref_actions import _mark_persona_stale
 # （audit.py 解析先例）并在响应 warnings 提示。
 _COMPILE_BUDGET_CHARS = 60000
 
+# v0.8.0 个人偏好层 submit 灾难帽（persona/画像共用 100000）：glb 成本乘在所有
+# 任务上，帽取更紧值；2000 软预算仍只靠编译规则
+_GLB_CAP_CHARS = 20_000
+
 # S6（v0.6.1）：静态指引 note 同 client 第二次起省略——指引非契约，且素材包
 # 内嵌同句（templates.py compile_playbook_material / compile_prompt_material），
 # 抑制后信息不丢。容量帽防脏 client 灌爆。
@@ -132,8 +136,11 @@ def _action_compile(data: dict) -> dict:
         return {"ok": False, "error": "invalid_input", "field": "work_type", "reason": "required"}
     conn = db.connect()
     try:
-        aud = store.split_audience_profile(wt)
-        if aud is not None:
+        is_glb = wt == store.GLOBAL_CODE  # v0.8.0 个人偏好层单例短路（不走 work_type 枚举）
+        aud = None if is_glb else store.split_audience_profile(wt)
+        if is_glb:
+            code = wt
+        elif aud is not None:
             if not store._is_known_audience(conn, aud):
                 return {"ok": False, "error": "invalid_input", "field": "work_type",
                         "reason": (f"unknown audience code: {aud!r}"
@@ -145,7 +152,7 @@ def _action_compile(data: dict) -> dict:
             if not code:
                 return {"ok": False, "error": "invalid_input", "field": "work_type",
                         "reason": "unknown code；先 twin(action=\"taxonomy\") 查码或治理 pending"}
-        t = taxonomy.by_code("work_type", code)
+        t = None if is_glb else taxonomy.by_code("work_type", code)
         active = store.get_active(conn, code)
         identity.effective_client(data)  # 身份校验 fail-fast（与入口同款）
         if aud is not None:
@@ -155,11 +162,12 @@ def _action_compile(data: dict) -> dict:
             audience_profiles = None
             # 已作废条款按 audience 查（评审轮1 P1-2——受众相关行的 work_type 各不
             # 相同）；取数放证据之后（评审轮2 P3-5：并发 void 落在两查询之间时，
-            # 「素材含该条+stale 次夜自愈」比「整条消失」安全）
+            # 「素材含该条+stale 次晚自愈」比「整条消失」安全）
             voided = db.voided_audience_evidence(conn, aud)
         else:
+            # 个人偏好层走类型语义取数（单桶：alive/voided 按 work_type='glb'）
             evidence, skipped = _fetch_evidence(conn, code)
-            audience_profiles = _compile_audience_profiles(conn, code)
+            audience_profiles = None if is_glb else _compile_audience_profiles(conn, code)
             voided = db.voided_evidence(conn, code)
     finally:
         conn.close()
@@ -180,7 +188,9 @@ def _action_compile(data: dict) -> dict:
             "kinds": sorted({h["kind"] for h in hs}),
             "snippets": [h["snippet"] for h in hs[:3]],
         })
-    if aud is not None:
+    if is_glb:
+        title_zh = "个人偏好"
+    elif aud is not None:
         at = taxonomy.by_code("audience", aud)
         title_zh = at.zh if at else aud
     else:
@@ -188,7 +198,7 @@ def _action_compile(data: dict) -> dict:
     material = templates.compile_prompt_material(
         aud or code, title_zh, active, evidence,
         audience_profiles=audience_profiles, audience_mode=aud is not None,
-        voided=voided)
+        global_mode=is_glb, voided=voided)
     # v0.5.0：mema 冲突警示节（conflict_warning）随 sink 数据面退役整体移除
     #（偏好已自持，写时语义冲突检测不再服务 twin——方案 §3.4）
 
@@ -420,14 +430,21 @@ def _action_submit(data: dict) -> dict:
         return {"ok": False, "error": "invalid_input", "field": "origin",
                 "reason": "origin 仅接受 scheduled（夜间定时任务来源标记），交互式编译不要传"}
     prompt_md = str(data["prompt_md"])
-    if len(prompt_md) > 100_000:
+    # 灾难帽按 kind：persona/画像共用 100000；个人偏好层 20000——它的成本乘在
+    # 所有任务上（v0.8.0；2000 软预算仍只靠编译规则，机器不拦）
+    _wt_raw = str(data["work_type"]).strip()
+    _cap = _GLB_CAP_CHARS if _wt_raw == store.GLOBAL_CODE else 100_000
+    if len(prompt_md) > _cap:
         # 轮2 P3-3：失控的编译会话不配变成每次注入的全额负担
         return {"ok": False, "error": "invalid_input", "field": "prompt_md",
-                "reason": f"过长（{len(prompt_md)} 字符，上限 100000）——编译产物应精炼"}
+                "reason": f"过长（{len(prompt_md)} 字符，上限 {_cap}）——编译产物应精炼"}
     conn = db.connect()
     try:
-        aud = store.split_audience_profile(str(data["work_type"]).strip())
-        if aud is not None:
+        is_glb = _wt_raw == store.GLOBAL_CODE  # v0.8.0 个人偏好层单例短路
+        aud = None if is_glb else store.split_audience_profile(_wt_raw)
+        if is_glb:
+            code = _wt_raw
+        elif aud is not None:
             # 受众画像伪类型（AR-1/AR-6）：不走 work_type 枚举，校验受众段
             if not store._is_known_audience(conn, aud):
                 return {"ok": False, "error": "invalid_input", "field": "work_type",
@@ -566,7 +583,9 @@ def _action_submit(data: dict) -> dict:
                                    prompt_md,
                                    source_ids,
                                    model=str(data.get("model") or ""))
-        if store.classify_code(code) == store.CODE_KIND_WORK_TYPE:
+        if store.consumes_evidence(code):
+            # v0.8.0：真类型 + 个人偏好层都消耗证据（R1 实证：此前 `==WORK_TYPE`
+            # 字面门会让 glb 永不消耗→次晚起每夜 no_new_evidence 拒）
             marked = db.mark_compiled(conn, source_ids, rec["version"], code)
         else:
             # 画像派生不消耗证据（AR-2）：aud- 行永远保持 uncompiled 给类型编译
@@ -575,7 +594,8 @@ def _action_submit(data: dict) -> dict:
         conn.close()
     rec["ok"] = True
     rec["supersedes"] = rec.pop("superseded_version")  # 落版即裁决：本版取代的旧 active 版本
-    is_profile = store.classify_code(code) == store.CODE_KIND_AUDIENCE_PROFILE
+    is_profile = store.classify_code(code) == store.CODE_KIND_AUDIENCE_PROFILE  # 第三语义，禁改谓词
+    is_glb = code == store.GLOBAL_CODE
     if is_profile:
         rec["derived"] = True
         rec["note"] = ("受众画像版本：派生自该受众全部证据，不消耗证据"
@@ -624,6 +644,21 @@ def _action_submit(data: dict) -> dict:
             ensure_ascii=False))
     rec["evidence_marked_compiled"] = marked
     replaced = f"取代 v{rec['supersedes']}" if rec["supersedes"] is not None else "首个版本"
+    if is_glb:
+        # v0.8.0：个人偏好层的落版回执——申报键是 have_global_rules_version
+        # （R2-甲 W：(a) 照 persona 写会让宿主传 have_persona_version，若工种
+        # persona 恰好同版本号会误短路致分身缺席）；缺让位头只软警告不拦
+        first = next((ln.strip() for ln in prompt_md.splitlines() if ln.strip()), "")
+        if first != templates.GLOBAL_RULES_YIELD_HEADER:
+            rec.setdefault("warnings", []).append(
+                "[验证门:缺让位头] 首行不是固定让位头（"
+                "「" + templates.GLOBAL_RULES_YIELD_HEADER + "」）——任何通道取到"
+                "正文都应自带「优先级最低」声明，请补首行后重提交（不拦）")
+        rec["session_note"] = (f"请提醒用户：个人偏好 v{rec['version']} 已生效（{replaced}），"
+                               "后续任务 task_start 自动注入；同会话重复注入可传 "
+                               f"have_global_rules_version={rec['version']} 省重复全文。"
+                               "本编译会话到此收尾即弃。")
+        return rec
     rec["session_note"] = (f"请提醒用户：v{rec['version']} 已生效（{replaced}），"
                            "建议后续任务换新会话重新开始（新会话 task_start 自动注入新版 persona）；"
                            f"若用户坚持在本会话继续，下次 task_start 传 have_persona_version={rec['version']}"
@@ -655,20 +690,23 @@ def _action_rollback(data: dict) -> dict:
         version = n
     conn = db.connect()
     try:
-        aud = store.split_audience_profile(wt)
-        if aud is not None:
-            # 受众画像同样可回滚（轮1 P1-2）：夜间抽象坏了也要能一键回上一版
-            if not store._is_known_audience(conn, aud):
-                return {"ok": False, "error": "invalid_input", "field": "work_type",
-                        "reason": (f"unknown audience code: {aud!r}"
-                                   "（合法受众码先 twin(action=\"taxonomy\", "
-                                   "data={{\"kind\": \"audience\"}}) 查）")}
+        if wt == store.GLOBAL_CODE:  # v0.8.0 个人偏好层单例短路
             code = wt
         else:
-            code = store.resolve_work_type_code(conn, wt)
-            if not code:
-                return {"ok": False, "error": "invalid_input", "field": "work_type",
-                        "reason": "unknown code；先 twin(action=\"taxonomy\") 查码或治理 pending"}
+            aud = store.split_audience_profile(wt)
+            if aud is not None:
+                # 受众画像同样可回滚（轮1 P1-2）：夜间抽象坏了也要能一键回上一版
+                if not store._is_known_audience(conn, aud):
+                    return {"ok": False, "error": "invalid_input", "field": "work_type",
+                            "reason": (f"unknown audience code: {aud!r}"
+                                       "（合法受众码先 twin(action=\"taxonomy\", "
+                                       "data={{\"kind\": \"audience\"}}) 查）")}
+                code = wt
+            else:
+                code = store.resolve_work_type_code(conn, wt)
+                if not code:
+                    return {"ok": False, "error": "invalid_input", "field": "work_type",
+                            "reason": "unknown code；先 twin(action=\"taxonomy\") 查码或治理 pending"}
         try:
             out = store.activate_version(conn, code, version)
         except ValueError as e:

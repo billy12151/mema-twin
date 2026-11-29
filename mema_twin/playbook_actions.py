@@ -293,9 +293,10 @@ def _action_playbook_submit(data: dict) -> dict:
     if not key or not content_md:
         return {"ok": False, "error": "invalid_input",
                 "reason": "需要 key 与 content_md"}
-    if key.startswith(("pb-", "aud-")):
+    if key.startswith(("pb-", "aud-")) or key == "glb":
         return {"ok": False, "error": "invalid_input", "field": "key",
-                "reason": "playbook key 不带前缀：work_type code 或 'global'"}
+                "reason": "playbook key 不带前缀：work_type code 或 'global'"
+                          "（glb 是个人偏好层保留码，playbook 不收产物规则）"}
     if len(content_md) > _PB_CONTENT_MAX:
         return {"ok": False, "error": "invalid_input", "field": "content_md",
                 "reason": f"过长（{len(content_md)} 字符，上限 {_PB_CONTENT_MAX}）"}

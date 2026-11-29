@@ -390,7 +390,8 @@ def test_zero_evidence_pointer_carries_structure_draft():
                           "audience": "高层", "purpose": "同步"})
     assert "fallback_pointer" in r
     assert "结构骨架" in r["fallback_persona_note"]
-    # 有在世证据档不夹带草案句（同样需要同域 donor 在场才走 fallback）
+    # 有在世证据档（v0.8.0 Q4）：不再有 fallback_persona_note（donor 全文已删，
+    # 草案句只住在零证据指针档），证据原文走 persona_supplement
     conn = db.connect()
     store.create_version(conn, "meeting_minutes", "# 整体风格\n- donor2 规则",
                          [1], "test")
@@ -399,5 +400,5 @@ def test_zero_evidence_pointer_carries_structure_draft():
                  "purpose": "同步"})
     r2 = _t("task_start", {"brief": "b", "work_type": "work_report",
                            "audience": "高层", "purpose": "同步"})
-    note = r2.get("fallback_persona_note") or ""
-    assert "fallback_persona_note" in r2 and "结构骨架" not in note
+    assert "fallback_persona_note" not in r2  # Q4：donor 全文档已删
+    assert "persona_supplement" in r2

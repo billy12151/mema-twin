@@ -877,10 +877,12 @@ def test_write_audience_scope():
 
 
 def test_write_audience_scope_validations():
-    # scope 白名单
+    # scope 白名单（v0.8.0：global 合法化为个人偏好层，但须不带维度）
     r = server._twin_impl("write", {"content": "x", "work_type": "周报", "audience": "高层",
                               "purpose": "同步", "scope": "global"})
-    assert r.get("ok") is False and r.get("field") == "scope"
+    assert r.get("ok") is False and r.get("field") == "work_type"  # 带维度打回
+    r0 = server._twin_impl("write", {"content": "x", "scope": "global"})
+    assert r0.get("ok") is True and r0["dimensions"]["work_type"]["code"] == "glb"
     # audience 未归一 → 显式打回（不落 stranded 证据）
     r2 = server._twin_impl("write", {"content": "x", "audience": "外星领导",
                                "purpose": "同步", "scope": "audience"})
@@ -1528,14 +1530,17 @@ def test_get_audience_no_supplement():
 
 def test_revise_no_persona_with_supplement():
     """F9（评审轮1 P2-3b，施工轮1 P2-1 补）：无 persona + 有未编译增补的
-    elif 分支——增补在场 + hint「按上方已沉淀偏好执行」。"""
+    elif 分支——增补在场 + hint 指向已沉淀偏好与个人偏好层（v0.8.0 Q4：
+    该分支不再注同域 donor 全文）。"""
     _mk_uncompiled([708])  # 不 submit persona → 无编译版
     r = server._twin_impl("task_revise", {"task_id": _submitted_report(),
                                    "revision_reason": "改"})
     assert r["ok"]
     assert "persona_prompt_md" not in r
     assert len(r["persona_supplement"]) == 1
-    assert "按上方已沉淀偏好执行" in r["hint"]
+    assert "按上方已沉淀偏好与个人偏好层执行" in r["hint"]
+    assert "fallback_persona_md" not in r  # Q4：donor 全文已删
+    assert "global_rules_md" not in r  # glb 无编译版时不注（专测 test_v080 盖有版形态）
 
 
 def test_get_supplement_missing_content_reports_skipped():

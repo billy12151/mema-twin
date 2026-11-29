@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.8.0] — 2026-11-29
+
+通用规则层（个人产出偏好）——owner 2026-11-29 提议并两轮定义、方案经 R1+R2 两轮六线评审（mema #1750），owner 终审 7 问决议落地。**宿主适配须知**：①task_start/task_resume/task_revise 新增顶层键 `global_rules_md`/`global_rules_note`/`global_rules_version`（个人偏好层恒注，缺省底色优先级最低——工种 persona/受众画像另有规定时以它们为准，不报冲突不确认；同会话重复注入传 `have_global_rules_version` 短路）；②本工种尚无 persona 时**不再注同域 donor 全文**（Q4：有证据→证据原文 persona_supplement+个人偏好层；零证据→fallback_pointer 指针不变）；③`write` 新增 `scope=global`（三维度全省，判据：换受众换工种仍成立）。
+
+### Added
+
+- **个人偏好层（glb）**：owner 个人对产出物的偏好独立成层——证据行 `work_type=glb`（无维度）、独立编译 `compile(work_type="glb")`（预算 2000 字符/20 条；超预算不淘汰 owner 偏好）、submit 灾难帽 20000、产物首行固定让位头（缺头软警告不拦）。三入口无条件恒注 `global_rules_md`+note（让位声明）+申报短路；未编译增补走独立键 `global_rules_supplement`（帽 5 条/2000 字符，绝不混进 persona_supplement）。
+- **same_text_copies**：global 写入做不限受众的词法同文比对（含受众级行，帽 8+total）+守门句（逐条 owner 确认后 void 副本，不批量；空结果带局限说明——改一字即不命中）。工种级写入反向比对 glb 桶回 `glb_echo`（防个人偏好被重复沉淀回工种层分叉）。
+- **误吸软提示**：global 写入正文含工种/受众名时回 `misfit_hint`（「换一个工种还成立吗」）。
+- **status**：`global_rules`（version/size_chars/over_budget/evidence_count，桶全空不出键）与 `global_candidates`（跨工种词法同文候选，≥2 落点才列，辅助面）。
+- **语义谓词**：`store.consumes_evidence`/`is_real_work_type` 取代散落的 `==CODE_KIND_WORK_TYPE` 字面比较（R1 实证：第三 kind 在字面门口全被当外人——glb 永不消耗证据/作废不标 stale）；`CODE_KINDS` 登记表 + 真值表/源码 grep 双守卫。
+
+### Changed
+
+- **Q4：砍「有证据无 persona」档的同域 donor 全文注入**（owner：「没编译也不该拿域垫底模板，就把没编译成 persona 的那几条规则整体给出来」）——该档改为证据原文 persona_supplement + 个人偏好层；零证据档 fallback_pointer 指针不变（note 格式缺省指向个人偏好层）。
+- **WRITE_GUIDANCE 分流末条重写**：口径类→audience；个人偏好→global（判据「换受众换工种仍成立」，owner 例子进判定表）；「格式类只能逐工种写」旧口径退场（echo_guidance 六处同文改指向）。
+- 夜编 spec：glb 排编译支线最前（uncompiled.glb>0 → 先 compile/submit glb）；「判为不入」的证据 id 照抄 source_ids 并列晨报建议作废（漏列=永留未编译且原文恒注全部任务）。
+- 归一门/治理面：`glb` 保留码（真工种/别名均拒，指路 scope=global）；playbook key 拒 glb。
+
+### Fixed
+
+- write 的 work_type 字面 glb（未带 scope）直接打回指路，不再铸「glb 归到哪」裁定义务票。
+
 ## [0.7.6] — 2026-11-29
 
 jingleAI《优化清单》（2026-11-28）评审落地（实施方案 v3.2，经 R1+R2 两轮六线评审；owner 逐项终审）。**宿主适配须知（Breaking）**：`task_recent` 不再返回 `deliverable_md` 全文——每行改回 `deliverable_chars` + 取稿指引（全文走 `task_get` 专口）；照旧 SKILL 从 task_recent 取稿的宿主请改用 `task_get`。

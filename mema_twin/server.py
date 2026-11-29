@@ -69,6 +69,13 @@ _HELP_ENTRIES: dict[str, str] = {
              "响应 dims_inherited 列出继承项）；"
              "可选 subject/tags/source_ref/client（多 Agent 共接时 client 填宿主标识，如 kimi/jinleai）。"
              "对该受众的通用偏好（不限工作类型）传 scope=audience（此时 work_type 省略）。"
+             "v0.8.0 个人偏好层：owner 对产出物本身的偏好（格式与排版/写法习惯/措辞"
+             "解释规则）传 scope=global（三维度全部省略，传了任一维度即打回——"
+             "判据：换一个受众、换一个工种仍然成立才是个人偏好；依赖给谁看/做什么的"
+             "按会变的维度写）。global 写入响应带 same_text_copies（跨工种/受众级"
+             "词法同文副本，含 aud- 行，帽 8+total）与守门句——逐条经 owner 确认后 "
+             "void 副本，不批量；空结果也带局限说明（改一字即不命中）。"
+             "普通写入时个人偏好层已有同条会回 glb_echo 提示（防重复沉淀分叉）。"
              "上限：content ≤8000 字符，维度各 ≤200 字符。"
              "同类型下内容完全相同的偏好命中词法去重：返回 ok+duplicate=true"
              "（幂等成功），请勿重试也无需改写。"
@@ -87,9 +94,13 @@ _HELP_ENTRIES: dict[str, str] = {
               "rollback 版本发现免查：省略 version 即回上一版；体积/超预算标记）"
               "、受众画像"
               "（audience_profiles）、需重抽象的受众（audience_stale）、条款作废待重编"
-              "（persona_stale）、pending 数量（归一门待裁票据）、晨报建议作废待裁"
+              "（persona_stale，含 glb——个人偏好层证据被作废同款处理）、pending 数量"
+              "（归一门待裁票据）、晨报建议作废待裁"
               "（cull_suggestions；version≠active 时 outdated=true＝清单属旧版）、"
-              "未编译统计、夜间被拒计数"
+              "个人偏好层（global_rules：version/size_chars/over_budget/"
+              "evidence_count，桶全空不出键）、跨工种同文候选（global_candidates，"
+              "词法同文 ≥2 落点才列，辅助面——已分叉措辞的副本机器找不到）、"
+              "未编译统计（glb 键=个人偏好层）、夜间被拒计数"
               "（nightly_rejected）、进行中任务计数、执行计划统计（plan_stats："
               "任务/步骤各态/backfilled/open blocking 疑问/tool_usage/playbooks/"
               "playbook_rejected/采纳率 submitted_with_plan÷tasks_submitted——"
@@ -100,7 +111,9 @@ _HELP_ENTRIES: dict[str, str] = {
     "compile": "取编译素材包（旧版本 prompt 编译参考 + **全部在世证据**（全量投影，"
                "每版从头重编，正文本地自取）+ 已作废条款清单 + 同受众画像参考 + 编译规则"
                "（含义稳定表达自由/变更分级/硬预算）），"
-               "由当前会话模型编译；独立会话执行、收尾即弃（session_note）。参数 work_type；"
+               "由当前会话模型编译；独立会话执行、收尾即弃（session_note）。"
+               "work_type=glb 取个人偏好层素材包（预算 2000/20，产物首行固定让位头）。"
+               "参数 work_type；"
                "传 aud-{受众} 取受众画像素材包（该受众全部证据）。"
                "响应附 evidence_ids/source_ids_suggested/voided_ids 结构化数组"
                "——submit 的 source_memory_ids 直接复制 source_ids_suggested"
@@ -108,7 +121,8 @@ _HELP_ENTRIES: dict[str, str] = {
                "响应可能带 tool_clause_flags（证据含工具参数片段/链接的标注：memory_id/"
                "level/kinds/snippets，素材包对应证据行尾有 <!-- tool-flag --> 标记）"
                "——参数片段不进 persona，按编译规则拆半；链接只是提醒。",
-    "submit": "提交编译产物落版本并写文件镜像。必填 work_type/prompt_md（≤100000 字符）；"
+    "submit": "提交编译产物落版本并写文件镜像。必填 work_type/prompt_md"
+              "（≤100000 字符；glb 个人偏好层 ≤20000）；"
               "建议带 source_memory_ids（从 compile 响应 source_ids_suggested 复制——"
               "不是 evidence_ids，后者缺缺正文 skipped 行，漏列会以增补形式永久注入）"
               "与 model。"
@@ -123,15 +137,18 @@ _HELP_ENTRIES: dict[str, str] = {
               "≤50 条，id 须属本次 source_memory_ids）：晨报「建议作废」清单落库，"
               "status 常显待裁（version≠active 时 outdated=true＝清单属旧版）；"
               "**缺席=保留现存清单，显式传（含空数组）才替换**。",
-    "rollback": "回滚 persona 版本（零阻力：无确认、无警告）。work_type 必填；"
+    "rollback": "回滚 persona 版本（零阻力：无确认、无警告）。work_type 必填"
+                "（glb=个人偏好层同样可回滚）；"
                 "version 省略回上一版本、传 n 回指定版本；不删历史（retired 可再激活），"
                 "版本号不回收（下次 submit 继续 MAX+1）。已是 active 版本时返回 "
                 "already_active=true（幂等 no-op，非错误）。",
     "get": "取某 work_type 的 persona prompt（DB 优先，文件镜像降级）。参数 work_type；"
            "可选 version 取指定历史版本全文（不带未编译增补）；"
-           "work_type 传 aud-{受众} 可读受众画像（不带增补）。"
+           "work_type 传 aud-{受众} 可读受众画像（不带增补）；传 glb 读个人偏好层"
+           "（响应 global_rules_note 带让位声明与 global_rules_supplement 独立键）。"
            "读 active 时响应附 persona_supplement（未编译增补，与 prompt 冲突"
-           "以增补为准；软失败不阻断全文）——上下文被压缩/跨会话取回分身时用它。",
+           "以增补为准；软失败不阻断全文）与 global_rules_pointer（个人偏好层取回"
+           "指针）——上下文被压缩/跨会话取回分身时用它。",
     "taxonomy": "列枚举清单（动态：含治理追加别名与自建 canonical）。参数 kind ∈ "
                 "work_type|audience|purpose，或数组一次取多类、'all' 取全部"
                 "（判别式=响应有无 kinds 键；多类形状顶层 count_total，条目附 "
@@ -160,24 +177,28 @@ _HELP_ENTRIES: dict[str, str] = {
                "事务，余票单事务全落/全回滚带 failed_index）；裁定后直接重试原写入。",
     "void": "作废一条偏好证据（冲突裁定「新替旧/撤销新写的」的执行机制）。参数 memory_id；"
             "行级作废、全链路排除、不可逆（正文在本库归档保留）；曾入编译的证据会"
-            "触发 persona_stale 夜间重编（响应 persona_stale=true 显式标记），受众证据"
+            "触发 persona_stale 夜间重编（响应 persona_stale=true 显式标记，个人偏好"
+            "层 glb 证据同款），受众证据"
             "计数变化触发画像重抽象（响应 audience_stale 列出受众）。"
             "memory_id 未知先调 evidence 动作列索引。",
     "evidence": "列偏好证据索引（只读，定位 memory_id 用；不回正文全文，正文走 console）。"
                 "可选 status ∈ uncompiled|compiled|void（缺省全部）、work_type"
-                "（canonical code）、limit（默认 50，上限 200）。响应 items 含 "
+                "（canonical code；glb 列个人偏好层证据）、limit（默认 50，上限 200）。"
+                "响应 items 含 "
                 "memory_id/work_type/audience/purpose/subject/status/created_at/"
                 "content_chars。",
     "task_start": "开工建档（流程注入点）。必填 brief/work_type（audience/purpose 可选，"
                   "但给了值必须在清单内——未命中整笔打回，须问用户裁定后重试）；"
                   "上限：brief ≤2000 字符；available_tools ≤50 项、每项 ≤100 字符。"
                   "返回该工作性质的 persona prompt 与前置清单，进行中任务自动让位。"
-                  "该工种尚无专属 persona 时按有无在世证据分两档（#956 拍板，0.7.2 起）："
-                  "有在世证据→同域最成熟工种（活证据最多）persona 全文垫底 + 其余同域"
-                  "候选摘要 + 降级声明（格式结构可参考、有权威来源以权威为准、内容业务"
-                  "规则不适用）；零证据新工种→不注全文（同域模板口径可能不适用），只回"
-                  " fallback_pointer 指针 + fallback_persona_note（含 get 指路；"
-                  "note 另含首单结构骨架引导——先出骨架请用户确认再展开，0.7.6 起）。"
+                  "响应恒注个人偏好层 global_rules_md（owner 个人产出偏好，缺省底色"
+                  "优先级最低——工种 persona/受众画像另有规定时以它们为准，不报冲突"
+                  "不确认；同会话重复注入可传 have_global_rules_version 短路）。"
+                  "该工种尚无专属 persona 时按有无在世证据分两档（v0.8.0 Q4 起）："
+                  "有在世证据→证据原文 persona_supplement + 个人偏好层（不再注同域 "
+                  "donor 全文）；零证据新工种→不注全文，只回"
+                  " fallback_pointer 指针 + fallback_persona_note（含 get 指路与"
+                  "首单结构骨架引导）。"
                   "专属落版自动退出。"
                   "可选 have_persona_version：同一会话此前注入过同 work_type 且版本号仍在场时申报，"
                   "版本未变则不再重复注入全文，变了则重注入并附变更说明。"
@@ -208,23 +229,25 @@ _HELP_ENTRIES: dict[str, str] = {
     "task_resume": "续作进行中任务（仅 planning，可中断可继续）。task_id；恢复 todos、"
                    "新建 planning 任务并再注入 persona"
                    "（含未编译增补 persona_supplement 与无专属 persona 时的"
-                   " fallback，两档口径同 task_start：有在世证据注同域全文、"
+                   " fallback，两档口径同 task_start：有在世证据给证据原文+个人偏好层、"
                    "零证据新工种只回 fallback_pointer 指针）。"
                    "可选 available_tools 覆盖建档自报值（playbook 工具面板比对用）。"
-                   "have_persona_version / have_audience_versions 申报口径同 task_start"
+                   "have_persona_version / have_audience_versions / "
+                   "have_global_rules_version 申报口径同 task_start"
                    "（受众键=受众裸码）；"
                    "已交付（submitted）的返工走 task_revise。",
     "task_revise": "已交付任务修订返工（仅 submitted）。task_id + brief/deliverable_md/"
                    "revision_reason 至少其一；子任务回 planning 重走执行并记 lineage"
-                   "（不恢复 todos；v0.4.8 起 persona/未编译增补/受众画像/playbook"
-                   " 按 task_resume 同款注入，含无专属 persona 时的 fallback——"
+                   "（不恢复 todos；v0.4.8 起 persona/未编译增补/受众画像/个人偏好层/"
+                   "playbook 按 task_resume 同款注入，含无专属 persona 时的 fallback——"
                    "两档口径同 task_start）。"
                    "未传 deliverable_md 时子任务正文沿袭父稿：响应恒带 "
                    "deliverable_copied=true、落盘件带审计头注（0.7.6）——要改稿请传 "
                    "deliverable_md 全文。可选 available_tools 覆盖沿用值。"
                    "have_persona_version 仅当同一会话"
                    "上文已注入该版本全文时才申报——从任务行抄号申报会短路掉全文注入"
-                   "（跨会话返工不传即自动全文重注入）。"
+                   "（跨会话返工不传即自动全文重注入）；have_global_rules_version "
+                   "同款。"
                    "have_audience_versions 申报口径同 task_start（键=受众裸码），"
                    "同款告诫：跨会话返工上文不可见就不要申报——从旧响应抄号申报会"
                    "短路掉全文注入。"
@@ -379,16 +402,19 @@ _ACTION_KEYS: dict[str, frozenset[str]] = {
     "evidence": frozenset({"status", "work_type", "limit", "client"}),
     "task_start": frozenset({"brief", "work_type", "audience", "purpose",
                              "available_tools", "have_persona_version",
-                             "have_audience_versions", "interpreted_intent",
+                             "have_audience_versions", "have_global_rules_version",
+                             "interpreted_intent",
                              "session", "client"}),
     "task_submit": frozenset({"task_id", "deliverable_md", "todos", "session",
                               "note", "steps", "brief", "client"}),
     "task_resume": frozenset({"task_id", "todos", "session",
                               "have_persona_version", "have_audience_versions",
+                              "have_global_rules_version",
                               "available_tools", "client"}),
     "task_revise": frozenset({"task_id", "brief", "deliverable_md",
                               "revision_reason", "session",
                               "have_persona_version", "have_audience_versions",
+                              "have_global_rules_version",
                               "available_tools", "client"}),
     "task_close": frozenset({"task_id", "outcome", "reason", "client"}),
     "task_recent": frozenset({"limit", "client"}),
@@ -426,7 +452,7 @@ async def twin(
                     "twin(action=\"help\", data={\"topic\":\"<action>\"}) 单查；"
                     "顶层未知键会被打回")] = None,
 ) -> CallToolResult:
-    """个人分身 twin：按工作性质沉淀用户工作偏好，编译版本化 persona prompt，
+    """个人分身 twin：按工作性质或个人偏好沉淀工作偏好，编译版本化 persona prompt，
     经交付任务流注入执行，并提供定时任务建议。
 
     动作：write / get / compile / submit / rollback / status / taxonomy / pending /

@@ -45,9 +45,10 @@ def _mk_evidence(code, n, status="uncompiled"):
             _mid[0] += 1
             conn.execute(
                 "INSERT INTO twin_evidence"
-                "(memory_id, work_type, work_type_raw, subject, status, created_at)"
-                " VALUES(?,?,?,?,?,?)",
-                (_mid[0], code, code, f"s{i}", status, db.now_iso()))
+                "(memory_id, work_type, work_type_raw, subject, status, created_at,"
+                " content) VALUES(?,?,?,?,?,?,?)",
+                (_mid[0], code, code, f"s{i}", status, db.now_iso(),
+                 f"偏好正文 s{i}"))
         conn.commit()
     finally:
         conn.close()
@@ -157,15 +158,19 @@ def test_t3e_revise_path_pointer():
     assert r["ok"] and "fallback_persona_md" not in r and "fallback_pointer" in r
 
 
-def test_t4_has_evidence_keeps_full_fallback():
+def test_t4_has_evidence_no_donor_full_text():
+    # v0.8.0 Q4（owner 拍板）：有证据档不再注 donor 全文——证据原文 supplement
+    # + 个人偏好层承担；0.7.2 的「有在世证据维持全文」两档口径就此并档
     _mk_persona("work_report", 1, md="# wr\n全文垫底")
-    _mk_evidence("test_report", 2)   # 类型在积累 → 维持全文路径
+    _mk_evidence("test_report", 2)   # 类型在积累 → 旧码曾维持全文，Q4 后删除
     t = _mk_task("test_report")
     r = server._twin_impl("task_start", {"brief": "B", "work_type": "test_report",
                                          "audience": "self", "purpose": "sync_info"})
     assert r["ok"]
-    assert r["fallback_persona_md"] == "# wr\n全文垫底"
-    assert r["fallback_from"]["work_type"] == "work_report"
+    assert "fallback_persona_md" not in r  # donor 全文已删
+    assert "fallback_from" not in r
+    assert "persona_supplement" in r
+    assert "global_rules_md" not in r  # glb 无编译版时不注
 
 
 # ---- T6：SKILL/help/README 同文 ----

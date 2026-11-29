@@ -119,6 +119,76 @@ def _cross_type_echo(conn, exclude_wt: str, audience_code: str,
     return hits
 
 
+# ---- v0.8.0 个人偏好层写入比对（正向 same_text_copies / 反向 glb_echo / 误吸提示）----
+
+_SAME_TEXT_SCAN_MAX = 5000   # 比对窗帽（沿 _cross_type_echo 先例），超窗回 skipped
+_SAME_TEXT_LIST_CAP = 8      # 响应列表帽（R2-乙 3b：34 份扇出场景响应会膨胀；
+                             # total 键给全量数）
+
+
+def _same_text_copies(conn, exclude_id: int, content: str) -> list[dict] | None:
+    """不限受众的词法同文比对（v0.8.0 global 写入用，R2-乙 1b 正向）：工种级 +
+    受众级行**含 aud-**（R2-甲 X1——表头规则的已知副本之一就在 aud-engineering），
+    排除 glb 自身。返回命中列表（None=超窗跳过）。与 _cross_type_echo 同去重键
+    （词法判定：改一字即不命中——局限由调用方的空结果说明转达）。"""
+    n = len(content or "")
+    digest = db._dedup_digest(content)
+    if not digest:
+        return []
+    rows = conn.execute(
+        "SELECT memory_id, work_type, audience, subject, content FROM twin_evidence"
+        " WHERE status IN ('uncompiled','compiled') AND work_type != 'glb'"
+        " AND memory_id != ?"
+        " AND LENGTH(content) BETWEEN ? AND ?"
+        " ORDER BY memory_id DESC LIMIT ?",
+        (exclude_id, max(1, n // 4), n * 4, _SAME_TEXT_SCAN_MAX + 1)).fetchall()
+    if len(rows) > _SAME_TEXT_SCAN_MAX:
+        return None
+    hits: list[dict] = []
+    for r in rows:
+        if db._dedup_digest(r["content"] or "") == digest:
+            hits.append({"memory_id": int(r["memory_id"]),
+                         "work_type": r["work_type"] or "",
+                         "audience": r["audience"] or "",
+                         "subject": (r["subject"] or "")[:40]})
+    hits.sort(key=lambda h: h["memory_id"])
+    return hits
+
+
+def _glb_echo(conn, exclude_id: int, content: str) -> dict | None:
+    """工种级/受众级写入对 glb 桶的反向同文比对（R2-乙 1b）：个人偏好层已有
+    同条时提示，防 glb 存在后偏好被重复写回工种层、分叉重生（_cross_type_echo
+    以 audience=? 为必要条件，对 glb 行天然失明——必须单独比对）。"""
+    digest = db._dedup_digest(content)
+    if not digest:
+        return None
+    rows = conn.execute(
+        "SELECT memory_id, subject, content FROM twin_evidence"
+        " WHERE work_type='glb' AND status IN ('uncompiled','compiled')"
+        " AND memory_id != ?", (exclude_id,)).fetchall()
+    for r in rows:
+        if db._dedup_digest(r["content"] or "") == digest:
+            return {"memory_id": int(r["memory_id"]),
+                    "subject": (r["subject"] or "")[:40]}
+    return None
+
+
+def _misfit_names(conn, content: str) -> str | None:
+    """global 写入的误吸软提示（R2-乙 P2-6）：正文含工种/受众名或别名时提醒
+    「换一个工种还成立吗」。词法子串、不拦截；返回命中的名称串（≤5 个）。"""
+    lc = (content or "").lower()
+    names: list[str] = []
+    for kind in ("work_type", "audience"):
+        for t in taxonomy.all_types(kind):
+            for cand in (t.zh, t.en, *(t.aliases or ())):
+                c = (cand or "").strip().lower()
+                if len(c) >= 2 and c not in names and c in lc:
+                    names.append(c)
+            if len(names) >= 5:
+                return "、".join(names[:5])
+    return "、".join(names[:5]) if names else None
+
+
 def _similar_existing(conn, wt_code: str, exclude_id: int, new_text: str) -> list[dict]:
     """S7 相似提示（软通道）：difflib 字面相似度——纯词法非语义判定，不拦截
     不落票，落库后把「库里有长得像的」递给 Agent 自裁（是否 void 新写的）。
@@ -166,13 +236,34 @@ def _action_write(data: dict) -> dict:
         return {"ok": False, "error": "invalid_input", "field": "content",
                 "reason": f"超出 {_CONTENT_MAX_CHARS} 字符上限"}
     # 受众级沉淀（v0.3.6 AR-5）：scope=audience 表示"对该受众的通用偏好"，
-    # 不属于任何工作类型——work_type 可省略，落到 aud-{audience} 证据行
+    # 不属于任何工作类型——work_type 可省略，落到 aud-{audience} 证据行。
+    # v0.8.0：scope=global 表示"owner 个人对产出物的偏好"（§1 定义：与受众正交、
+    # 优先级最低）——三维度全部可省，落到 glb 证据行
     scope = data.get("scope")
-    if scope is not None and scope != "audience":
+    if scope is not None and scope not in ("audience", "global"):
         return {"ok": False, "error": "invalid_input", "field": "scope",
-                "reason": "scope 仅接受 audience（受众级偏好）；普通类型偏好不要传"}
+                "reason": "scope 仅接受 audience（受众级偏好）或 global（个人偏好）；"
+                          "普通类型偏好不要传"}
     audience_scoped = scope == "audience"
-    required = ("audience", "purpose") if audience_scoped else ("work_type", "audience", "purpose")
+    global_scoped = scope == "global"
+    if global_scoped:
+        # 个人偏好不带维度（owner 定义：与给谁看、做什么无关）。紧跟 scope 解析、
+        # 先于 task_id 查库（R2-甲 D2）；strip 后非空才算传了；按 KINDS 顺序取
+        # 第一个非空维度作 field
+        for kind in taxonomy.KINDS:
+            if str(data.get(kind) or "").strip():
+                return {"ok": False, "error": "invalid_input", "field": kind,
+                        "reason": "个人偏好不带维度——与给谁看、做什么无关；"
+                                  "若这条依赖受众或工种，它不是个人偏好"}
+    # work_type 字面 glb 未带 scope=global → 直接打回指路，不铸票（R2-乙 8a：
+    # 走归一门会制造一张「glb 归到哪」的裁定义务票）
+    if not global_scoped and str(data.get("work_type") or "").strip() == store.GLOBAL_CODE:
+        return {"ok": False, "error": "invalid_input", "field": "work_type",
+                "reason": "glb 是个人偏好层保留码——写个人偏好用 "
+                          "twin(action=\"write\", data={\"scope\": \"global\"})（不带维度）"}
+    required = (() if global_scoped else
+                ("audience", "purpose") if audience_scoped
+                else ("work_type", "audience", "purpose"))
     # 任务上下文维度继承（#959，v0.3.10）：改稿/返工现场沉淀偏好时，缺省维度沿用
     # 所属任务行的三维度——task_start 建档时已过归一门（canonical code），重复重判
     # 属多余打扰。显式传入优先于继承；只补必填维度（scope=audience 不继承
@@ -230,7 +321,9 @@ def _action_write(data: dict) -> dict:
     dims: dict = {}
     misses: list[dict] = []
     try:
-        kinds = ("audience", "purpose") if audience_scoped else taxonomy.KINDS
+        # v0.8.0：个人偏好无维度可归一（必填集为空，kinds=()）
+        kinds = (() if global_scoped else
+                 ("audience", "purpose") if audience_scoped else taxonomy.KINDS)
         for kind in kinds:
             # 归一门（v0.3.8）：未命中不落库——收集后整笔打回
             r = normalize.normalize_value(kind, str(data[kind]), conn,
@@ -253,6 +346,11 @@ def _action_write(data: dict) -> dict:
         dims["work_type"] = {"ok": True, "kind": "work_type", "raw": "(受众级偏好)",
                              "code": store.audience_profile_code(aud_code),
                              "label_zh": dims["audience"].get("label_zh"), "matched_by": "audience_scope"}
+    elif global_scoped:
+        # 合成 dims 即响应 dimensions 键（R2-甲 D4）；subject 固定「个人偏好」（D5）
+        dims["work_type"] = {"ok": True, "kind": "work_type", "raw": "(个人偏好)",
+                             "code": store.GLOBAL_CODE, "label_zh": "个人偏好",
+                             "matched_by": "global_scope"}
     # v0.5.0 本地化（#1604）：偏好本体直写 twin_evidence（词法去重 + 本地发号，
     # 事务在 db.add_local_evidence 内）。tags 前缀家族（twin:/twin-preference）
     # 是 mema 桶行的维度外化物，自持库维度就在行上不再需要；user_tags 与
@@ -261,7 +359,9 @@ def _action_write(data: dict) -> dict:
     source_ref = str(data.get("source_ref") or "")
     subject = str(data.get("subject") or (
         f"受众级偏好：{dims['audience'].get('label_zh') or dims['audience'].get('raw')}"
-        if audience_scoped else f"工作偏好：{dims['work_type'].get('raw')}"))
+        if audience_scoped
+        else "个人偏好" if global_scoped
+        else f"工作偏好：{dims['work_type'].get('raw')}"))
     # v0.5.1：调用方宿主标识随证据行落库（此前只喂审计，证据行没有归因；
     # 页面「写入方」显示的就是这个值）。http 头存在时头是权威，见 identity。
     conn = db.connect()
@@ -299,41 +399,87 @@ def _action_write(data: dict) -> dict:
             out["similar_existing"] = sim
         client_id = client or ""
         wt_code = dims["work_type"]["code"]
-        # W3 跨工种扇出提示（软提示不拦截）。插入点必须在 wt_code 赋值之后：
-        # 两个分支都要用，放 if audience_scoped 之后会在普通写入分支引用未定义名
-        # （NameError 穿出工具面——方案轮 1 P0 实锤）。duplicate=true 已提前返回，
-        # 走到这里必然是新写入行（exclude_id=mid 排除自身）。
-        echo = _cross_type_echo(conn, wt_code, dims["audience"]["code"],
-                                mid, content)
-        if echo is None:
-            out["cross_type_echo_skipped"] = "over_scan_cap"
+        if global_scoped:
+            # v0.8.0：个人偏好写入做不限受众的词法同文比对（R2-乙 1b——只做正向
+            # 会让 glb 存在后 Agent 把偏好重复写回工种层、分叉重生；含 aud- 行，
+            # R2-甲 X1——动机案例的已知副本之一在受众级）。工种级 echo 对 glb 行
+            # 天然失明（SQL 以 audience=? 为必要条件），跳过整段防 KeyError
+            copies = _same_text_copies(conn, mid, content)
+            misfit = _misfit_names(conn, content)
+            if misfit:
+                out["misfit_hint"] = (f"正文提到具体工种/受众（{misfit}）——"
+                                      "换一个工种还成立吗？不成立请改按该维度沉淀")
+            if copies is None:
+                out["same_text_copies_skipped"] = "over_scan_cap"
+            elif copies:
+                out["same_text_copies"] = copies[:_SAME_TEXT_LIST_CAP]
+                out["same_text_copies_total"] = len(copies)
+                out["same_text_copies_guidance"] = (
+                    "以上工种级/受众级副本与本次个人偏好同文——确认含义完全相同后 "
+                    "void 副本（逐条经 owner 确认，不批量；void 不可逆；已编译副本"
+                    "触发该类型夜间重编；来源非个人偏好的——公司规范/模板/受众要求"
+                    "——保留）")
+            else:
+                out["same_text_copies_guidance"] = (
+                    "词法同文比对未命中——改一字即不命中；已分叉的措辞副本"
+                    "（如表头规则三处措辞不一）机器找不到，需 owner 自查")
         else:
-            wt_list: list[str] = []
-            for h in echo:
-                if h["work_type"] not in wt_list:
-                    wt_list.append(h["work_type"])
-            need = 1 if audience_scoped else _FANOUT_MIN_TYPES
-            if len(wt_list) >= need:
-                out["cross_type_echo"] = {
-                    "count": len(wt_list),
-                    "work_types": wt_list[:8],
-                    "memory_ids": [h["memory_id"] for h in echo][:8],
-                }
-                if audience_scoped:
-                    out["echo_guidance"] = (
-                        "以下工种级偏好与本受众级偏好同文（见 memory_ids）。"
-                        "格式与结构类不进受众画像：本条若是格式类，保留工种级副本、"
-                        "void 本条；若是口径类，经用户确认后 void 工种级副本"
-                        "（void 不可逆；已编译过的副本会触发该类型夜间重编）")
-                else:
-                    out["echo_guidance"] = (
-                        f"同一段文字已写在 {len(wt_list)} 个其他工种"
-                        "（见 work_types/memory_ids）。口径类偏好（详略/口吻/禁忌/"
-                        "关注点）应收成受众级：scope=\"audience\" 写一条。格式类当前"
-                        "没有跨工种落点，逐工种写能让它生效，但一处更正须逐工种同步"
-                        "——写之前确认这条对每个工种都适用，且不含会随工具版本变的"
-                        "能力事实")
-        if audience_scoped:
+            glb_hit = _glb_echo(conn, mid, content)
+            if glb_hit:
+                # 反向比对（R2-乙 1b）：个人偏好层已有同条，工种级重复沉淀会分叉
+                out["glb_echo"] = glb_hit
+                out["glb_echo_guidance"] = (
+                    f"个人偏好层已有同条（memory_id={glb_hit['memory_id']}）——"
+                    "若是同一条偏好，勿重复沉淀到工种层（void 本条或让它留在原处，"
+                    "经 owner 确认）")
+        if not global_scoped:
+            # W3 跨工种扇出提示（软提示不拦截）。插入点必须在 wt_code 赋值之后：
+            # 两个分支都要用，放 if audience_scoped 之后会在普通写入分支引用未定义名
+            # （NameError 穿出工具面——方案轮 1 P0 实锤）。duplicate=true 已提前返回，
+            # 走到这里必然是新写入行（exclude_id=mid 排除自身）。
+            echo = _cross_type_echo(conn, wt_code, dims["audience"]["code"],
+                                    mid, content)
+            if echo is None:
+                out["cross_type_echo_skipped"] = "over_scan_cap"
+            else:
+                wt_list: list[str] = []
+                for h in echo:
+                    if h["work_type"] not in wt_list:
+                        wt_list.append(h["work_type"])
+                need = 1 if audience_scoped else _FANOUT_MIN_TYPES
+                if len(wt_list) >= need:
+                    out["cross_type_echo"] = {
+                        "count": len(wt_list),
+                        "work_types": wt_list[:8],
+                        "memory_ids": [h["memory_id"] for h in echo][:8],
+                    }
+                    if audience_scoped:
+                        out["echo_guidance"] = (
+                            "以下工种级偏好与本受众级偏好同文（见 memory_ids）。"
+                            "格式与结构类不进受众画像：本条若是格式类，保留工种级副本、"
+                            "void 本条；若是口径类，经用户确认后 void 工种级副本"
+                            "（void 不可逆；已编译过的副本会触发该类型夜间重编）")
+                    else:
+                        out["echo_guidance"] = (
+                            f"同一段文字已写在 {len(wt_list)} 个其他工种"
+                            "（见 work_types/memory_ids）。口径类偏好（详略/口吻/禁忌/"
+                            "关注点）应收成受众级：scope=\"audience\" 写一条。格式类若是"
+                            "您的个人偏好（换受众、换工种仍成立），经用户确认后 "
+                            "scope=global 写一条并 void 工种级副本（void 不可逆；已编译"
+                            "的副本会触发该类型夜间重编）；依赖受众/工种的仍逐工种写")
+        if global_scoped:
+            active = store.get_active(conn, store.GLOBAL_CODE)
+            ver = active.get("version") if active else None
+            if ver is not None:
+                hint = (f"个人偏好层已有 v{ver}；本次偏好已入池未编译——"
+                        "夜编会自动编入个人偏好层（compile(work_type=\"glb\")）")
+            else:
+                hint = ("尚无编译版个人偏好，可 twin(action=\"compile\", "
+                        "data={\"work_type\": \"glb\"}) 生成 v1")
+            hint += "；个人偏好是缺省底色（优先级最低）：工种 persona/受众画像另有规定时以它们为准"
+            if not _seen_hint(client_id, wt_code, ver):
+                out["hint"] = hint
+        elif audience_scoped:
             zh = dims["audience"].get("label_zh") or dims["audience"]["raw"]
             hint = (f"已沉淀为对「{zh}」的受众级通用偏好（不绑定工作类型）；"
                     "该受众有新证据时，夜间任务会重抽象其画像，"
@@ -467,6 +613,38 @@ def _audit_stats() -> dict:
     return stats
 
 
+def _global_candidates(conn) -> list[list[dict]]:
+    """跨工种同文候选（v0.8.0，辅助面——R2-丙「名不副实」降级：只认词法同文，
+    对已分叉措辞的动机案例产出为空，不是存量清单的主体）：工种级+受众级行
+    （含 aud-，R2-甲 X1）词法同文 ≥2 落点才列。排除 glb 自身与空正文
+    （R2-甲 W4 实证：空串与纯空白 digest 相同，不排会出整版假候选）。"""
+    rows = conn.execute(
+        "SELECT memory_id, work_type, audience, subject, content FROM twin_evidence"
+        " WHERE status IN ('uncompiled','compiled') AND work_type IS NOT NULL"
+        " AND work_type != 'glb' AND TRIM(content) != ''"
+        " ORDER BY memory_id DESC LIMIT 5000").fetchall()
+    groups: dict[str, list[dict]] = {}
+    for r in rows:
+        content = r["content"] or ""
+        if len(content.strip()) < 8:
+            continue  # 正文短于 8 字符不聚类（R2-甲 D13：过短同文无裁定价值）
+        groups.setdefault(db._dedup_digest(content), []).append({
+            "memory_id": int(r["memory_id"]),
+            "work_type": r["work_type"],
+            "audience": r["audience"] or "",
+            "subject": (r["subject"] or "")[:40],
+            "content_preview": content[:60] + ("…" if len(content) > 60 else ""),
+        })
+    out: list[list[dict]] = []
+    for items in groups.values():
+        if len({i["work_type"] for i in items}) >= 2:
+            out.append(sorted(items, key=lambda i: i["memory_id"]))
+        if len(out) >= 50:
+            break  # 组数帽（R2-甲 D13）
+    out.sort(key=lambda g: -len(g))
+    return out
+
+
 def _action_status(data: dict) -> dict:
     # v0.6.4（owner 拍板）：版本/画像明细**永远只回当前行**（active；无 active
     # 回最高版本）——全量历史没有真实消费方（夜间任务只看 uncompiled/stale
@@ -509,7 +687,11 @@ def _action_status(data: dict) -> dict:
         rows = [keep[wt] for wt in order]
         versions: dict = {}
         audience_profiles: dict = {}
+        glb_row: dict | None = None  # v0.8.0：个人偏好层单例（不进 prompts 桶）
         for r in rows:
+            if r["work_type"] == store.GLOBAL_CODE:
+                glb_row = r
+                continue
             aud = store.split_audience_profile(r["work_type"])
             bucket = audience_profiles if aud is not None else versions
             v = bucket.setdefault(r["work_type"],
@@ -521,7 +703,7 @@ def _action_status(data: dict) -> dict:
             if r["status"] == "active":
                 v["active"] = r["version"]
                 # 硬预算可见面（v0.3.7）：active 正文体积与超预算标记（常显不打扰；
-                # 预算的强制力在编译规则，机器不拦）
+                # 预算的强制力在编译规则，机器不拦）。v0.8.0 三桶三分
                 limit = (templates.BUDGET_AUD_CHARS if aud is not None
                          else templates.BUDGET_TYPE_CHARS)
                 v["size_chars"] = size
@@ -552,6 +734,16 @@ def _action_status(data: dict) -> dict:
                      "audience_stale": audience_stale,
                      "pending_count": len(pending),
                      "uncompiled": db.evidence_stats(conn)}
+        # v0.8.0 个人偏好层可见面（桶全空不出键，R2-甲 D15）
+        if glb_row is not None:
+            size = len(glb_row["prompt_md"] or "")
+            out["global_rules"] = {
+                "version": glb_row["version"], "status": glb_row["status"],
+                "size_chars": size, "evidence_count": glb_row["evidence_count"],
+                "over_budget": size > templates.BUDGET_GLB_CHARS}
+        cands = _global_candidates(conn)
+        if cands:
+            out["global_candidates"] = cands
     finally:
         conn.close()
     # v0.3.7 夜间被拒计数（持续被拒/空转闭环的唯一出口信号，成功落版即清）
@@ -654,9 +846,12 @@ def _action_get(data: dict) -> dict:
                 "reason": f"invalid version: {data.get('version')!r}"}
     conn = db.connect()
     try:
-        aud = store.split_audience_profile(wt)
+        is_glb = wt == store.GLOBAL_CODE  # v0.8.0 个人偏好层单例短路
+        aud = None if is_glb else store.split_audience_profile(wt)
         is_aud = aud is not None
-        if is_aud:
+        if is_glb:
+            code = wt
+        elif is_aud:
             # 受众画像只读通道（AR-6）：aud-{受众码} 可查全文；后缀必须是已知受众
             if not store._is_known_audience(conn, aud):
                 return {"ok": False, "error": "invalid_input", "field": "work_type",
@@ -682,6 +877,21 @@ def _action_get(data: dict) -> dict:
                 "reason": f"{code} 不存在版本 v{version}；若处于镜像降级状态，"
                           "版本化读取不可用——不带 version 调 get 可取 active 全文；"
                           "twin(action=\"status\") 查看版本概况"}
+    if is_glb:
+        # v0.8.0：个人偏好层读通道（R2-甲 W2——现码对所有非 aud 码一律挂
+        # persona_supplement/persona_stale_notice，glb 须走独立键）
+        out = {"ok": True, **rec} if rec else {
+            "ok": True, "work_type": code, "prompt_md": None,
+            "hint": "尚无编译版个人偏好；owner 说「这是我对所有产出的偏好」时 "
+                    "twin(action=\"write\", data={\"scope\": \"global\"}) 沉淀，"
+                    "积累后 compile(work_type=\"glb\") 生成 v1"}
+        if rec and version is None:
+            out["global_rules_note"] = templates.GLOBAL_RULES_NOTE
+        if version is None:
+            out.update(task_actions._global_rules_supplement_payload(rec))
+            out.update(task_actions._global_rules_stale_notice(
+                code, (rec or {}).get("version")))
+        return out
     if not rec:
         out: dict = {"ok": True, "work_type": code, "prompt_md": None,
                      "hint": "尚无 persona prompt；可先喂历史产出物或积累偏好后 compile"}
@@ -704,6 +914,11 @@ def _action_get(data: dict) -> dict:
         # v0.7.6 6e/G5：get 是「上下文被压缩/跨会话取回」口（help 明文承诺），
         # 同附 stale 警示与注入面同口径
         out.update(task_actions._persona_stale_notice(code, rec.get("version")))
+        # v0.8.0 取回口指针（R2-乙 1a）：上下文压缩后 Agent 只取回工种 persona
+        # 会让个人偏好层静默缺席——指针自足
+        out["global_rules_pointer"] = (
+            "个人偏好层（缺省底色，优先级最低）见 twin(action=\"get\", "
+            "data={\"work_type\": \"glb\"})")
     return out
 
 
@@ -1130,12 +1345,15 @@ def _action_void(data: dict) -> dict:
     # note 仍保留人读摘要；键为加法，旧宿主读 note 语义不破。
     wt = row["work_type"]
     if (row["compiled_version"] is not None and wt
-            and store.classify_code(wt) == store.CODE_KIND_WORK_TYPE):
+            and store.consumes_evidence(wt)):
+        # v0.8.0：谓词接管（R1 P0——`==WORK_TYPE` 字面门会让 glb 作废不标 stale，
+        # 撤销的偏好继续恒注且无重编触发）；persona_stale:true 对 glb 同义
         _mark_persona_stale(wt, n)
         out["persona_stale"] = True
     # v0.7.6 WS3a：跨类型传导——他类型 active persona 正文若引用本 id 的 src
     # 标注，衍生条款同样待重编（生产实锤 v25 引 comm_copy 证据 1018/1019 却
-    # 永不触发重编）。aud-/伪类型行不扫（画像走 audience_stale 计数差）
+    # 永不触发重编）。画像/个人偏好层行不扫（画像走 audience_stale 计数差；
+    # glb 走 consumes_evidence 门）
     conn = db.connect()
     cross: list[str] = []
     try:
@@ -1144,7 +1362,7 @@ def _action_void(data: dict) -> dict:
                 " WHERE status='active'").fetchall():
             w = r["work_type"]
             if (not w or w == wt or w.startswith("aud-")
-                    or store.classify_code(w) != store.CODE_KIND_WORK_TYPE):
+                    or not store.is_real_work_type(w)):
                 continue
             if n in store.extract_src_ids(r["prompt_md"] or ""):
                 _mark_persona_stale(w, n)
@@ -1211,9 +1429,9 @@ def _action_evidence(data: dict) -> dict:
             args.append(status)
         wt = str(data.get("work_type") or "").strip()
         if wt:
-            if wt.startswith(store.AUD_PREFIX):
-                # 受众伪类型证据行（work_type=aud-%）不过 work_type 码解析
-                #（resolve 只收 work_type 类），直接列匹配——受众证据也能按类型过滤
+            if wt == store.GLOBAL_CODE or wt.startswith(store.AUD_PREFIX):
+                # 受众伪类型证据行（work_type=aud-%）与个人偏好层行（glb）不过
+                # work_type 码解析（resolve 只收 work_type 类），直接列匹配
                 where.append("work_type=?")
                 args.append(wt)
             else:

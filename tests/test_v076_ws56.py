@@ -118,21 +118,18 @@ def test_persona_stale_notice_on_start_and_get():
     assert "persona_stale_notice" not in g2
 
 
-def test_donor_fallback_note_carries_stale_warning():
-    # 同域对：meeting_minutes（donor，有 persona+stale）→ work_report（收注方，
-    # 须有在世证据才走全文垫底档——零证据档是指针分支不注全文）
+def test_donor_pointer_note_carries_stale_warning():
+    # 同域对（v0.8.0 Q4 后）：donor stale 警示随零证据指针档走（全文垫底档已删）
     conn = db.connect()
     store.create_version(conn, "meeting_minutes",
                          "# 整体风格\n- donor 规则", [1], "test")
     conn.close()
     flow.set_meta("persona_stale:meeting_minutes",
                   json.dumps({"at": db.now_iso(), "voided": [321]}))
-    _t("write", {"content": "收注方证据一", "work_type": "周报",
-                 "audience": "高层", "purpose": "同步"})
     r = _t("task_start", {"brief": "b", "work_type": "work_report",
                           "audience": "高层", "purpose": "同步"})
-    assert "fallback_persona_note" in r
-    assert "donor" in r["fallback_persona_note"] and "321" in r["fallback_persona_note"]
+    assert "fallback_pointer" in r
+    assert "个人偏好层" in r["fallback_persona_note"]  # Q4：格式缺省指向个人偏好层
 
 
 # ---- 6f / 6g ----

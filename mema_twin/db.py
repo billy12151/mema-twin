@@ -105,7 +105,8 @@ def now_iso() -> str:
 def validate_code_segment(value: str) -> str:
     """canonical code 会进文件路径（prompts/<code>/）、meta 键与 hint 内嵌的
     调用示例：白名单字符集（轮2 P3-1/P3-2）。aud- 前缀保留给受众画像伪类型
-    （v0.3.6 AR-1）；pb- 前缀保留给 playbook 键空间（v0.4）：真类型不许伪装。"""
+    （v0.3.6 AR-1）；pb- 前缀保留给 playbook 键空间（v0.4）：真类型不许伪装。
+    v0.8.0：glb 保留码给个人偏好层（单例，scope=global 写入）。"""
     v = (value or "").strip()
     if not v or len(v) > 64 or not _CODE_RE.match(v):
         raise ValueError(f"unsafe code segment: {value!r}（仅允许字母/数字/下划线/连字符）")
@@ -113,6 +114,9 @@ def validate_code_segment(value: str) -> str:
         raise ValueError(f"保留前缀：{value!r}（aud- 专属受众画像伪类型，不可作普通 code）")
     if v.startswith("pb-"):
         raise ValueError(f"保留前缀：{value!r}（pb- 专属 playbook 键空间，不可作普通 code）")
+    if v == "glb":
+        raise ValueError("保留码：glb（专属个人偏好层，不可作普通工种 code；"
+                         "个人偏好用 twin(action=\"write\", data={\"scope\": \"global\"}) 写入）")
     return v
 
 
@@ -408,6 +412,12 @@ def append_alias(conn: sqlite3.Connection, kind: str, code: str, alias: str,
         # 路径字符别名会经 playbook 镜像路径拼接外逃（对抗轮2 P0-1）——
         # 这类 raw 值不该被归一进体系，resolve 应走 reject 而非 map
         raise ValueError(f"别名含路径字符，拒绝归一：{a!r}（请改用 reject）")
+    # v0.8.0：保留码/前缀不得作别名挂到真工种——否则 task_start/write 传
+    # "glb"/"aud-x" 会被归一劫走到别处，绕过五入口对 glb 的字面短路
+    # （#1748 WS8 评审 ④ 先例：append_alias 不经 validate_code_segment）
+    if a == "glb" or a.startswith(("aud-", "pb-")):
+        raise ValueError(f"别名 {a!r} 是保留码/前缀（个人偏好层/受众画像/playbook），"
+                         "不可映射到普通工种")
     # 对抗 review#7：同一别名不允许挂到第二个 canonical——否则归一结果由行序决定，
     # 用户后一次治理会静默推翻前一次
     for row in conn.execute(

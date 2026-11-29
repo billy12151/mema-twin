@@ -15,7 +15,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 
-from . import db, flow, templates
+from . import db, flow, store, templates
 
 SCHEDULED_TASKS_TOPIC = "scheduled_tasks"
 
@@ -79,8 +79,11 @@ SCHEDULED_TASKS_SPEC: dict = {
             "calls": [
                 {"tool": "twin", "action": "status", "data": {},
                  "instruction": ("uncompiled 是各 work_type 未编译数（只处理 >0 的类型）；"
+                                 "uncompiled 里的 glb 键是个人偏好层不是工种，>0 时进"
+                                 "编译支线且排在全部工种之前；"
                                  "audience_stale 是需重抽象的受众（证据数≠画像吸收数或尚无画像）；"
-                                 "persona_stale 是条款被作废待重编的类型（同样夜间重编落版）。"
+                                 "persona_stale 是条款被作废待重编的类型（同样夜间重编落版，"
+                                 "含 glb——个人偏好层证据被作废同款处理）。"
                                  "over_budget 是编译产物超预算的 active 行（消化=人工"
                                  "交互式重编压缩，夜编无法自愈——收尾汇总列一行留白天"
                                  "处理）。"
@@ -113,7 +116,10 @@ SCHEDULED_TASKS_SPEC: dict = {
                                  "留待用户在场时裁定，夜间不代裁；为空则跳过本调用")},
                 {"tool": "twin", "action": "compile",
                  "data": {"work_type": "<uncompiled>0 或 persona_stale 的每个 work_type code>"},
-                 "instruction": ("data.work_type 填实际 code（上例占位）。严格按素材包编译规则"
+                 "instruction": ("data.work_type 填实际 code（上例占位）。先 "
+                                 "compile/submit(work_type=\"glb\")（个人偏好层，预算 "
+                                 "2000 字符/20 条，产物首行固定让位头），再逐一处理各工种。"
+                                 "严格按素材包编译规则"
                                  "产出新版：素材为该类型全部在世证据（全量投影），与旧版本冲突以"
                                  "新证据为准（先判断关系：收窄/特例合成一条带条件的规则，否定才"
                                  "取新），含义稳定表达自由，文末按变更分级列出版本间变更；"
@@ -131,7 +137,10 @@ SCHEDULED_TASKS_SPEC: dict = {
                           "source_memory_ids": "<compile 响应 source_ids_suggested 原样复制>",
                           "origin": "scheduled"},
                  "instruction": ("source_memory_ids 直接复制 compile 响应的 "
-                                 "source_ids_suggested（v0.6 起无需解析素材包正文）；"
+                                 "source_ids_suggested（v0.6 起无需解析素材包正文；"
+                                 "glb 同款——个人偏好层「判为不入」的证据 id 也必须"
+                                 "照抄在 source_ids 里并列入晨报建议作废，漏列会让它"
+                                 "永留未编译且原文恒注全部任务）；"
                                  "origin=scheduled 必传（夜间来源标记，验证门 G1/G2 与空转"
                                  "阻尼仅对 scheduled 生效——漏传等于绕过拦截）；submit 可能"
                                  "被拒：validation_failed（素材回声/缺分区标题）或 "
@@ -264,8 +273,13 @@ def backlog_signals(conn) -> dict:
             "SELECT work_type, prompt_md, created_at FROM twin_prompt_versions"
             " WHERE status='active'").fetchall():
         code = r["work_type"]
-        limit = (templates.BUDGET_AUD_CHARS if (code or "").startswith("aud-")
-                 else templates.BUDGET_TYPE_CHARS)
+        # v0.8.0 三桶三分（glb=2000/aud=4000/type=10000）
+        if code == store.GLOBAL_CODE:
+            limit = templates.BUDGET_GLB_CHARS
+        elif (code or "").startswith("aud-"):
+            limit = templates.BUDGET_AUD_CHARS
+        else:
+            limit = templates.BUDGET_TYPE_CHARS
         size = len(r["prompt_md"] or "")
         if size > limit:
             ob[code] = {"size_chars": size, "limit": limit}

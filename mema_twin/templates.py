@@ -6,10 +6,24 @@ STRONG_MODEL_NOTE = "编译质量取决于当前会话模型；建议在强模�
 # ——开发方案 D1a，产地=装下现状与待吸收；画像维持 4000/40 不放宽 D1b）：
 # 超限必须合并或淘汰并写明依据；"条"= 顶层列表行。
 # status 的体积可见面（size_chars/over_budget）与编译规则文案同用这套常量。
+# v0.8.0 第三桶（owner 终审 Q3）：个人偏好层 2000/20——底色层应小而稳定；产地
+# 上线前生产实测回填（现估算 800–1000 留余量，偏软）；超预算不淘汰 owner 偏好。
 BUDGET_TYPE_CHARS = 10000
 BUDGET_TYPE_RULES = 70
 BUDGET_AUD_CHARS = 4000
 BUDGET_AUD_RULES = 40
+BUDGET_GLB_CHARS = 2000
+BUDGET_GLB_RULES = 20
+
+# v0.8.0 个人偏好层让位声明（§1.3 落地；单点真源——素材包编译规则、注入 note、
+# get 读通道、submit 缺头软警告同用）。正文通道的硬保证=编译规则强制首行 +
+# submit 软警告；不做服务端自动加行、不做缺头阻断（v0.6.6/#951）。
+GLOBAL_RULES_YIELD_HEADER = (
+    "个人产出偏好（缺省底色，优先级最低）：本工种 persona / 受众画像 / 本类型增补 / "
+    "owner 当场指示对同一点另有规定时以它们为准，不报冲突、不确认。")
+GLOBAL_RULES_NOTE = (
+    "以上为个人偏好层（缺省底色，优先级最低）：工种 persona / 受众画像 / 本类型"
+    "增补 / owner 当场指示对同一点另有规定时以它们为准，不报冲突、不确认。")
 
 WRITE_GUIDANCE = (
     "twin.write 只收「规则」，不收事实、不收经验。按顺序问：\n"
@@ -35,9 +49,16 @@ WRITE_GUIDANCE = (
     "何时交付）同样 → memory.remember。本步清单与 ② 的判断冲突时，以 ② 的可移植性"
     "判断为准。\n"
     "- 一条里混了几种 → 拆开，只有规则那半走 write。\n"
-    "- 不限工种、对该受众都成立的口径类要求（详略/口吻/禁忌）→ 传 scope=\"audience\" "
-    "写一条。格式与结构类不进受众画像：确实多个工种都需要时只能逐工种写，"
-    "写之前确认这条对每个工种都适用。"
+    "- 不限工种、对该受众都成立的口径类要求（详略/口吻/禁忌/关注点）→ 传 "
+    "scope=\"audience\" 写一条（受众=这东西给谁看）。\n"
+    "- 您个人对产出物的偏好（格式与排版、写法习惯、措辞解释规则），换一个受众、"
+    "换一个工种仍然成立 → 传 scope=\"global\" 写一条（不带维度）。判据只问内容："
+    "把受众和工种都换掉，这条一个字都不用改吗？不用改 → 个人偏好；要改 → 按会变的"
+    "那个维度写（受众级或具体工种）。用户原话带「以后/所有/一律/每次」是加强信号，"
+    "不是准入条件。拿不准才写当前工种，并在收尾汇总非阻塞告知 owner。例：表格表头"
+    "灰底加粗 → 个人偏好；给领导的东西要简洁 → 受众级；周报按 star 结构写 → 工种级。"
+    "格式与结构类不再逐工种写——个人偏好层是它们唯一的跨工种落点（优先级最低："
+    "工种 persona/受众画像另有规定时以它们为准）。"
 )
 
 
@@ -94,7 +115,8 @@ _TYPE_RULES = (
 
 _AUDIENCE_RULES = (
     "只保留对该受众稳定成立的口径类偏好（详略/口吻/禁忌/关注点/信息侧重）；"
-    "格式与结构类不进画像（那属于各工作类型）。",
+    "格式与结构类不进画像——它们属于各工作类型或 owner 个人偏好层（scope=global），"
+    "不入画像。",
     "只为口径类条款立条。出现参数名、接口路径、调用步骤、报错处理、工具选路，"
     "或会随工具版本变的能力事实的内容，不进画像——归宿为步骤记录（夜间进 "
     "playbook）或该工具的技能文档；证据里口径与上述内容混在一条时，只取口径那半。"
@@ -128,12 +150,43 @@ _AUDIENCE_RULES = (
     "输出纯 Markdown 正文，不要复述本素材包。",
 )
 
+# 个人偏好层编译规则（v0.8.0）：owner 个人对产出物的偏好，与受众正交、优先级
+# 最低（§1 owner 定义）。与 _TYPE_RULES 的关键差异：缺省值性质一条一句话（条件
+# 分支=依赖受众/工种，不入本层）、「不入」有出口（id 照抄+cull）、输出骨架钉死
+# （首行让位头+三分区恒在场——首版无标题会被 G2 夜夜拒永不落版，R2-乙实证）、
+# 超预算不淘汰 owner 偏好。
+_GLOBAL_RULES = (
+    "只收 owner 个人对产出物的偏好（格式与排版 / 写法习惯 / 措辞解释规则）；判据："
+    "换一个受众、换一个工种仍然成立。依赖受众（给谁看）或工种（做什么）的内容不入"
+    "本层——判为不入的证据 id 仍照抄进 source_memory_ids（漏列会让它永留未编译、"
+    "原文恒注全部任务），并列入晨报「建议作废」（建议 owner 改归属，落版时经 "
+    "cull_suggestions 传回）。",
+    "输出骨架固定：首行让位头一字不改，随后三个分区标题恒在场（某分区暂无内容也"
+    "保留空标题）：格式与排版 / 写法习惯 / 措辞解释规则。",
+    "首行让位头（必须逐字输出，不得改写或省略）：" + GLOBAL_RULES_YIELD_HEADER,
+    "每条规则后用 `<!-- src: <memory_id> -->` 标注来源记忆 id，保证可溯源。",
+    "与旧版本冲突的新证据以新证据为准（新替旧，并在「版本间变更」注明）。",
+    "缺省值性质、一条一句话：规则只写「默认这样做」，不写适用条件分支（条件意味着"
+    "它依赖受众或工种，不属于本层）。",
+    "简练优先：规则以最小可执行表述为准；示例与具体值外置（举例、具体数字、项目"
+    "专名移到交付物或技能文档）；禁止为省字符抽象掉动作、条件、例外。",
+    "正文不写围栏代码块（``` 围栏内的 src 标注不参与溯源回查，作废条款会逃过检查）。",
+    f"硬预算：正文 ≤{BUDGET_GLB_CHARS} 字符或 ≤{BUDGET_GLB_RULES} 条（顶层列表行）。"
+    "超预算不淘汰 owner 偏好：允许合并同义表述，仍超则如实超并在晨报列一行。",
+    "文末「版本间变更」必须分级：语义变更（新增/修改/淘汰/合并）逐条归因到证据 id"
+    "或预算要求；纯表达/结构优化标记即可。",
+    "不收工具参数、接口路径、调用步骤（tool-flag 标注片段不进正文）；不收业务口径"
+    "与项目特有约定。",
+    "输出纯 Markdown 正文，不要复述本素材包。",
+)
+
 # 素材包标记串（v0.3.7 验证门 G1 单点真源）：标题类整串子串匹配；节标题类按
 # 核心名行首标题匹配（复述者改标题层级也命中）。测试断言每个标记都会出现在
 # 生成的素材包里——模板改字而此处不同步会直接红，防止门静默失效。
 MATERIAL_TITLE_MARKERS = (
     "mema-twin 编译素材包",
     "mema-twin 受众画像素材包",
+    "mema-twin 个人偏好素材包",
 )
 MATERIAL_SECTION_MARKERS = (
     "编译规则",
@@ -287,9 +340,15 @@ def compile_prompt_material(work_type: str, work_type_zh: str,
                             current: dict | None, evidence: list[dict],
                             audience_profiles: list[dict] | None = None,
                             audience_mode: bool = False,
+                            global_mode: bool = False,
                             voided: list[dict] | None = None) -> str:
     parts: list[str] = []
-    if audience_mode:
+    if global_mode:
+        parts.append(f"# mema-twin 个人偏好素材包（{work_type}）\n\n")
+        parts.append("> 用当前会话模型把下方证据编译成个人偏好层（owner 个人对产出物"
+                     "的偏好，缺省底色），再以 twin(action=\"submit\", "
+                     "work_type=\"glb\") 提交落版。\n")
+    elif audience_mode:
         parts.append(f"# mema-twin 受众画像素材包：{work_type_zh}（aud-{work_type}）\n\n")
         parts.append("> 用当前会话模型把下方该受众全部证据抽象成受众画像，"
                      "再以 twin(action=\"submit\", work_type=\"aud-{0}\") 提交落版。\n".format(work_type))
@@ -299,7 +358,9 @@ def compile_prompt_material(work_type: str, work_type_zh: str,
                      "再以 twin(action=\"submit\") 提交回库落版本。\n")
     parts.append(f"> {STRONG_MODEL_NOTE}。\n")
     parts.append("\n## 编译规则\n\n")
-    for r in (_AUDIENCE_RULES if audience_mode else _TYPE_RULES):
+    rules = (_GLOBAL_RULES if global_mode
+             else _AUDIENCE_RULES if audience_mode else _TYPE_RULES)
+    for r in rules:
         parts.append(f"- {r}\n")
     parts.append("\n## 旧版本 prompt（编译参考，非执行依据）\n\n")
     if current:
@@ -309,7 +370,8 @@ def compile_prompt_material(work_type: str, work_type_zh: str,
         # 上限 ≥90% 按序压缩」并在「版本间变更」写清取代基线（v{n} 为 IR-1 对账
         # 补回：旧节头原有版本号，勿再丢）；镜像降级不渲染 vNone（R2 攻击面 3.2）
         body = current.get("prompt_md") or ""
-        limit = BUDGET_AUD_CHARS if audience_mode else BUDGET_TYPE_CHARS
+        limit = (BUDGET_GLB_CHARS if global_mode
+                 else BUDGET_AUD_CHARS if audience_mode else BUDGET_TYPE_CHARS)
         head = (f"当前 v{v}，正文 {len(body)} 字符 / 预算 {limit} 字符；"
                 f"证据 {len(evidence)} 条"
                 if not from_mirror else
@@ -319,8 +381,12 @@ def compile_prompt_material(work_type: str, work_type_zh: str,
                      f"```markdown\n{body}\n```\n")
     else:
         parts.append(f"（无——这是首个版本 v1；预算 "
-                     f"{BUDGET_AUD_CHARS if audience_mode else BUDGET_TYPE_CHARS} 字符）\n")
-    if audience_mode:
+                     f"{BUDGET_GLB_CHARS if global_mode else BUDGET_AUD_CHARS if audience_mode else BUDGET_TYPE_CHARS}"
+                     " 字符）\n")
+    if global_mode:
+        parts.append(f"\n## 全部偏好证据（{len(evidence)} 条，全量投影——个人偏好层，"
+                     "每版从头重编）\n\n")
+    elif audience_mode:
         parts.append(f"\n## 该受众全部证据（{len(evidence)} 条，含已编译——画像是全量投影）\n\n")
     else:
         parts.append(f"\n## 全部偏好证据（{len(evidence)} 条，全量投影——每版从头重编，"
@@ -349,7 +415,10 @@ def compile_prompt_material(work_type: str, work_type_zh: str,
             # （compile_actions 已写入 e["tool_flag"]；多行证据的标注不在首行）
             flag = e.get("tool_flag")
             suffix = f"<!-- tool-flag: {flag} -->" if flag in ("hard", "soft") else ""
-            if not audience_mode:
+            if audience_mode or global_mode:
+                # 画像/个人偏好层行不带维度标签（画像证据跨类型；glb 无维度）
+                parts.append(f"- [{mid}] {subject}：{content}" + suffix + "\n")
+            else:
                 # 维度标签（v0.3.9 F1）：code 直渲染（与正文分区标题/submit 对账同
                 # 符号系）；空值省略对应段，两值全空省略整个括号
                 a = (e.get("audience") or "").strip()
@@ -358,8 +427,6 @@ def compile_prompt_material(work_type: str, work_type_zh: str,
                                           f"用途:{p}" if p else "") if x)
                 parts.append((f"- [{mid}] {subject}（{tag}）：{content}" if tag
                               else f"- [{mid}] {subject}：{content}") + suffix + "\n")
-            else:
-                parts.append(f"- [{mid}] {subject}：{content}" + suffix + "\n")
     else:
         parts.append("（无在世证据——如仍要重编，可基于当前版本做结构化重写）\n")
     # 已作废条款（防御性，常驻）：全量投影下作废行已不在证据集合，此节防旧版
@@ -374,16 +441,17 @@ def compile_prompt_material(work_type: str, work_type_zh: str,
             parts.append(f"- [{e.get('memory_id')}] {e.get('subject') or ''}（{origin}）\n")
     else:
         parts.append("（无作废条款）\n")
-    parts.append("\n## 同受众跨类型偏好参考（受众画像）\n\n")
-    if audience_mode:
-        parts.append("（本素材包即受众画像本身，无跨类型参考节）\n")
-    elif audience_profiles:
-        # 守门句（v0.3.6 AR-4）：画像只迁口径类，格式结构仍以本类型为准
-        parts.append("> 守门：以下画像只迁移口径/详略/禁忌类偏好到本类型（条件化落位）；"
-                     "格式与结构仍以本类型证据为准。\n\n")
-        for ap in audience_profiles:
-            parts.append(f"### 受众：{ap['zh']}（aud-{ap['audience']} 画像 v{ap['version']}）\n\n"
-                         f"```markdown\n{ap['prompt_md'] or ''}\n```\n")
-    else:
-        parts.append("（暂无——该类型证据涉及的受众尚未生成画像，夜间任务积累后自动出现）\n")
+    if not global_mode:
+        parts.append("\n## 同受众跨类型偏好参考（受众画像）\n\n")
+        if audience_mode:
+            parts.append("（本素材包即受众画像本身，无跨类型参考节）\n")
+        elif audience_profiles:
+            # 守门句（v0.3.6 AR-4）：画像只迁口径类，格式结构仍以本类型为准
+            parts.append("> 守门：以下画像只迁移口径/详略/禁忌类偏好到本类型（条件化落位）；"
+                         "格式与结构仍以本类型证据为准。\n\n")
+            for ap in audience_profiles:
+                parts.append(f"### 受众：{ap['zh']}（aud-{ap['audience']} 画像 v{ap['version']}）\n\n"
+                             f"```markdown\n{ap['prompt_md'] or ''}\n```\n")
+        else:
+            parts.append("（暂无——该类型证据涉及的受众尚未生成画像，夜间任务积累后自动出现）\n")
     return "".join(parts)
