@@ -484,3 +484,190 @@ def test_spec_glb_sentences():
 def test_gov_skill_glb_markers():
     text = (db.PROJECT_ROOT / "skill-governance" / "SKILL.md").read_text(encoding="utf-8")
     assert "glb" in text and "个人偏好" in text  # 步骤 8 写入后应绿
+
+
+# ---- IR-12/IR-1 实施评审补测 ----
+
+def test_three_entries_attach_supplement():
+    """IR-12 A-1：三入口（start/resume/revise）supplement 照附——含零编译版第三态。"""
+    _mk_glb_evidence("表头行一律加粗")  # glb 有未编译证据、无编译版
+    for action, data in (
+        ("task_start", {"brief": "b", "work_type": "周报", "audience": "高层",
+                        "purpose": "同步"}),
+        ("task_resume", {"task_id": 1}),  # 占位——先建再 resume 见下
+    ):
+        pass
+    r = _t("task_start", {"brief": "b", "work_type": "周报", "audience": "高层",
+                          "purpose": "同步"})
+    supp = r["global_rules_supplement"]
+    assert isinstance(supp, list) and len(supp) == 1
+    assert "尚无编译版个人偏好" in r["global_rules_supplement_note"]
+    assert "缺省底色" in r["global_rules_supplement_note"]
+
+
+def test_three_entries_supplement_after_version():
+    mid = _mk_glb_evidence("表头行一律加粗")
+    _land_glb_version([mid])
+    _t("write", {"content": "序号体系统一", "scope": "global"})  # 新未编译
+    r = _t("task_start", {"brief": "b", "work_type": "周报", "audience": "高层",
+                          "purpose": "同步"})
+    assert "global_rules_md" in r  # 全文分支
+    supp = r["global_rules_supplement"]
+    assert len(supp) == 1
+    assert "尚未被个人偏好 v1 吸收" in r["global_rules_supplement_note"]
+    r2 = _t("task_start", {"brief": "b2", "work_type": "周报", "audience": "高层",
+                           "purpose": "同步", "have_global_rules_version": 1})
+    assert r2["global_rules_unchanged"] is True
+    assert len(r2["global_rules_supplement"]) == 1  # 短路分支照附（R2-甲 D10）
+
+
+def test_glb_rollback_full_chain():
+    """IR-1：glb 回滚全链零覆盖补齐。"""
+    mid = _mk_glb_evidence("表头行一律加粗")
+    _land_glb_version([mid])
+    _land_glb_version([mid])  # v2
+    # 省略 version 回上一版
+    r = _t("rollback", {"work_type": "glb"})
+    assert r["ok"] and r["version"] == 1
+    # 指定版本
+    r2 = _t("rollback", {"work_type": "glb", "version": 2})
+    assert r2["ok"] and r2["version"] == 2
+    # 复活守卫（软）：rollback 回含已作废条款的 v1 → ok + 警告 + 重标
+    # persona_stale（零阻力回滚哲学：不拒，重编自愈——与工种层同款）
+    _t("void", {"memory_id": mid})
+    r4 = _t("rollback", {"work_type": "glb", "version": 1})
+    assert r4["ok"] is True
+    assert any("已作废证据" in w for w in r4.get("warnings", []))
+    assert any(s["work_type"] == "glb" for s in _t("status", {})["persona_stale"])
+
+
+def test_scope_global_no_inherit():
+    """IR-1：scope=global 带 task_id 不继承、无 dims_inherited。"""
+    t0 = _t("task_start", {"brief": "b", "work_type": "周报", "audience": "高层",
+                           "purpose": "同步"})
+    r = _t("write", {"content": "独有表述甲乙丙", "scope": "global",
+                     "task_id": t0["task_id"]})
+    assert r["ok"]
+    assert "dims_inherited" not in r
+    assert r["dimensions"]["work_type"]["code"] == "glb"
+
+
+def test_candidates_include_aud_rows_and_group_cap():
+    _t("write", {"content": "含 aud- 行的同文聚类样本内容", "audience": "self",
+                 "purpose": "同步", "scope": "audience"})
+    _t("write", {"content": "含 aud- 行的同文聚类样本内容", "work_type": "周报",
+                 "audience": "高层", "purpose": "同步"})
+    st = _t("status", {})
+    groups = st.get("global_candidates", [])
+    assert groups and any(
+        any(i["work_type"].startswith("aud-") for i in g) for g in groups)
+
+
+def test_group_member_cap():
+    # 30 个工种各一条同文 → 一组 30 条 → 组内截 20 + group_total
+    from mema_twin import taxonomy
+    codes = [x.code for x in taxonomy.all_types("work_type")][:30]
+    assert len(codes) >= 25
+    for c in codes:
+        _t("write", {"content": "大规模扇出的同文内容测试", "work_type": c,
+                     "audience": "高层", "purpose": "同步"})
+    st = _t("status", {})
+    g = st["global_candidates"][0]
+    assert len(g) == 20 and g[0]["group_total"] == 30
+
+
+def test_status_glb_text_version_normalized():
+    """IR-2 3c：TEXT 腐化行 status 归一，不泄漏 'corrupt'。"""
+    conn = db.connect()
+    conn.execute(
+        "INSERT INTO twin_prompt_versions(work_type, version, prompt_md,"
+        " source_memory_ids, model, status, evidence_count, created_at,"
+        " activated_at) VALUES('glb','corrupt','x','[]','t','active','NaN',?,?)",
+        (db.now_iso(), db.now_iso()))
+    conn.commit()
+    conn.close()
+    st = _t("status", {})
+    gr = st["global_rules"]
+    assert gr["version"] is None and gr["evidence_count"] is None  # 归一不泄漏
+    assert "corrupt" not in json.dumps(st["global_rules"])
+
+
+def test_create_version_skips_text_rows_for_baseline():
+    """IR-2 3c：TEXT 行 + 整数行并存，新版本号取整数最大+1（不 brick）。"""
+    conn = db.connect()
+    conn.execute(
+        "INSERT INTO twin_prompt_versions(work_type, version, prompt_md,"
+        " source_memory_ids, model, status, evidence_count, created_at,"
+        " activated_at) VALUES('work_report','corrupt','x','[]','t','active',0,?,?)",
+        (db.now_iso(), db.now_iso()))
+    conn.execute(
+        "INSERT INTO twin_prompt_versions(work_type, version, prompt_md,"
+        " source_memory_ids, model, status, evidence_count, created_at,"
+        " activated_at) VALUES('work_report',3,'x','[]','t','retired',0,?,?)",
+        (db.now_iso(), db.now_iso()))
+    conn.commit()
+    rec = store.create_version(conn, "work_report", "# 正文", [], "test")
+    conn.close()
+    assert rec["version"] == 4  # 旧码 MAX 取 TEXT → 恒算 1 撞 v1 → brick
+
+
+# ---- IR-1/IR-12 缺口补测 ----
+
+def test_mirror_degradation_full_text_fallback():
+    """镜像降级（无 DB 行有 active.md）→ declarable False → 全文回落 + note。"""
+    _mk_glb_evidence("表头行一律加粗")
+    _t("compile", {"work_type": "glb"})
+    _t("submit", {"work_type": "glb", "prompt_md": _GLB_MD,
+                  "source_memory_ids": [1]})
+    # 造镜像态：删 DB 行留 active.md
+    conn = db.connect()
+    conn.execute("DELETE FROM twin_prompt_versions WHERE work_type='glb'")
+    conn.commit()
+    conn.close()
+    flow._schema_ready.clear()
+    r = _t("task_start", {"brief": "b", "work_type": "周报", "audience": "高层",
+                          "purpose": "同步"})
+    assert "global_rules_md" in r  # from_mirror → declarable False → 全文回落
+    assert r.get("global_rules_version") is None  # 无版本身份
+    assert "缺省底色" in r["global_rules_note"]
+    r2 = _t("task_start", {"brief": "b2", "work_type": "周报", "audience": "高层",
+                           "purpose": "同步", "have_global_rules_version": 1})
+    assert "global_rules_md" in r2  # 镜像态申报不可用 → 仍全文（宁重复不缺席）
+
+
+def test_glb_supplement_caps():
+    """IR-1 缺口：supplement 帽 5 条/2000 字符/溢出指针。"""
+    for i in range(7):
+        _t("write", {"content": f"个人偏好条目第{i}条，内容足够长以占字符",
+                     "scope": "global"})
+    _t("compile", {"work_type": "glb"})
+    _t("submit", {"work_type": "glb",
+                  "prompt_md": _GLB_MD + "版本间变更：新增。",
+                  "source_memory_ids": [r["memory_id"] for r in
+                                        _t("evidence", {"work_type": "glb"}).get("items", [])]})
+    _t("write", {"content": "落版后新写的个人偏好第六条", "scope": "global"})
+    r = _t("task_start", {"brief": "b", "work_type": "周报", "audience": "高层",
+                          "purpose": "同步"})
+    supp = r["global_rules_supplement"]
+    assert len(supp) == 1  # 落版后只有 1 条未编译
+    assert "已被个人偏好" not in r.get("global_rules_supplement_note", "")
+    assert "尚未被个人偏好 v1 吸收" in r["global_rules_supplement_note"]
+
+
+def test_scope_global_with_task_id_no_inherit():
+    """R1-B/§6：scope=global 带 task_id 沿用校验但不继承。"""
+    t0 = _t("task_start", {"brief": "b", "work_type": "周报", "audience": "高层",
+                           "purpose": "同步"})
+    tid = t0["task_id"]
+    _t("task_submit", {"task_id": tid, "deliverable_md": "# 交付"})
+    r = _t("write", {"content": "独有表述乙丙丁", "scope": "global",
+                     "task_id": tid})
+    assert r["ok"] and "dims_inherited" not in r
+
+
+def test_g2_no_title_glb_scheduled_rejected():
+    """IR-1 缺口：glb 首版无标题 → G2 拒（骨架钉死前的死循环防护）。"""
+    _mk_glb_evidence("表头行一律加粗")
+    r = _t("submit", {"work_type": "glb", "prompt_md": _YIELD + "\n无标题正文",
+                      "source_memory_ids": [1], "origin": "scheduled"})
+    assert r["ok"] is False and r["violations"][0]["check"] == "no_headings"

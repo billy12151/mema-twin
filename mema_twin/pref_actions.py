@@ -613,16 +613,20 @@ def _audit_stats() -> dict:
     return stats
 
 
-def _global_candidates(conn) -> list[list[dict]]:
+def _global_candidates(conn) -> list[list[dict]] | None:
     """跨工种同文候选（v0.8.0，辅助面——R2-丙「名不副实」降级：只认词法同文，
     对已分叉措辞的动机案例产出为空，不是存量清单的主体）：工种级+受众级行
     （含 aud-，R2-甲 X1）词法同文 ≥2 落点才列。排除 glb 自身与空正文
-    （R2-甲 W4 实证：空串与纯空白 digest 相同，不排会出整版假候选）。"""
+    （R2-甲 W4 实证：空串与纯空白 digest 相同，不排会出整版假候选）。
+    超过比对窗（5000 行）返回 None——status 整键省略，不静默出半扫清单
+    （IR-12 B-7 / R1 B-7）。"""
     rows = conn.execute(
         "SELECT memory_id, work_type, audience, subject, content FROM twin_evidence"
         " WHERE status IN ('uncompiled','compiled') AND work_type IS NOT NULL"
         " AND work_type != 'glb' AND TRIM(content) != ''"
-        " ORDER BY memory_id DESC LIMIT 5000").fetchall()
+        " ORDER BY memory_id DESC LIMIT 5001").fetchall()
+    if len(rows) > 5000:
+        return None  # 超窗：省略键优于看似完整的半扫清单（IR-1 必须修#1）
     groups: dict[str, list[dict]] = {}
     for r in rows:
         content = r["content"] or ""
@@ -638,7 +642,11 @@ def _global_candidates(conn) -> list[list[dict]]:
     out: list[list[dict]] = []
     for items in groups.values():
         if len({i["work_type"] for i in items}) >= 2:
-            out.append(sorted(items, key=lambda i: i["memory_id"]))
+            # 组内成员帽 20（IR-12 B-7：2400 同文行会让 status 回半 MB；20 条
+            # 足供裁定，group_total 给全量数）
+            shown = sorted(items, key=lambda i: i["memory_id"])[:20]
+            shown[0]["group_total"] = len(items)
+            out.append(shown)
         if len(out) >= 50:
             break  # 组数帽（R2-甲 D13）
     out.sort(key=lambda g: -len(g))
@@ -734,15 +742,24 @@ def _action_status(data: dict) -> dict:
                      "audience_stale": audience_stale,
                      "pending_count": len(pending),
                      "uncompiled": db.evidence_stats(conn)}
-        # v0.8.0 个人偏好层可见面（桶全空不出键，R2-甲 D15）
+        # v0.8.0 个人偏好层可见面（桶全空不出键，R2-甲 D15）；版本/证据数 int
+        # 归一（IR-2 3c：TEXT 腐化行原样回显会泄漏 'corrupt'/'NaN'）
         if glb_row is not None:
             size = len(glb_row["prompt_md"] or "")
+            try:
+                _gver = int(glb_row["version"])
+            except (TypeError, ValueError):
+                _gver = None
+            try:
+                _gec = int(glb_row["evidence_count"])
+            except (TypeError, ValueError):
+                _gec = None
             out["global_rules"] = {
-                "version": glb_row["version"], "status": glb_row["status"],
-                "size_chars": size, "evidence_count": glb_row["evidence_count"],
+                "version": _gver, "status": glb_row["status"],
+                "size_chars": size, "evidence_count": _gec,
                 "over_budget": size > templates.BUDGET_GLB_CHARS}
         cands = _global_candidates(conn)
-        if cands:
+        if cands is not None:
             out["global_candidates"] = cands
     finally:
         conn.close()

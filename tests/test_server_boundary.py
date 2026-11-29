@@ -779,6 +779,7 @@ def test_task_start_injects_audience_profile(monkeypatch):
     assert r["audience_profile_md"] == "# 对领导要简洁白话"
     assert "画像 v1" in r["audience_profile_note"]
     assert "本类型增补 > 类型 persona > 受众画像" in r["audience_profile_note"]
+    assert "受众画像 > 个人偏好层（global_rules，最低）" in r["audience_profile_note"]
 
 
 def test_task_start_audience_proto():

@@ -184,13 +184,18 @@ def create_version(conn: sqlite3.Connection, work_type: str,
     ts = db.now_iso()
     warnings: list[str] = []
     for _attempt in range(3):  # review#12：并发 submit 撞版本号时重试
-        row = conn.execute(
-            "SELECT COALESCE(MAX(version),0) AS v FROM twin_prompt_versions WHERE work_type=?",
-            (work_type,),
-        ).fetchone()
-        # 病态 TEXT version 行不计入新版本号基线（WS-A，仅库腐化可达；
-        # 撞号由下方 IntegrityError 重试环兜底）
-        version = (_version_int(row["v"]) or 0) + 1
+        # v0.8.0（IR-2 3c）：版本基线在 Python 侧对全部行做 int 归一取最大——
+        # 不再用 SQL MAX：SQLite 类型序 TEXT>INTEGER，混入一条 TEXT 腐化行会让
+        # MAX 恒取 TEXT、基线恒算 1 → 撞 UNIQUE 三次重试全失败 → glb submit
+        # 永久 internal_error brick（R2-乙 3c 实证）
+        base = 0
+        for vr in conn.execute(
+                "SELECT version FROM twin_prompt_versions WHERE work_type=?",
+                (work_type,)).fetchall():
+            iv = _version_int(vr["version"])
+            if iv is not None and iv > base:
+                base = iv
+        version = base + 1
         prev = conn.execute(
             "SELECT version FROM twin_prompt_versions"
             " WHERE work_type=? AND status='active' ORDER BY version DESC LIMIT 1",

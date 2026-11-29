@@ -347,7 +347,9 @@ def _global_rules_payload(rec: dict | None,
     finally:
         conn.close()
     if rec_ is None or not (rec_.get("prompt_md") or "").strip():
-        return {}
+        # 无编译版：第三态增补仍附（R2 对抗 IR-12 A-1——owner 写完第一条到夜编
+        # 前的个人偏好可见性载体就是它；桶全空时 helper 返回 {} 零键）
+        return _global_rules_supplement_payload(None)
     cur = rec_.get("version")
     declarable = (not rec_.get("from_mirror") and cur is not None
                   and have_global_rules_version is not None)
@@ -358,6 +360,9 @@ def _global_rules_payload(rec: dict | None,
                    + templates.GLOBAL_RULES_NOTE
                    + "上文不可见时 twin(action=\"get\", data={\"work_type\": \"glb\"}) 取全文")}
         out.update(_global_rules_stale_notice(store.GLOBAL_CODE, cur))
+        # supplement 照附（R2-甲 D10：短路分支照 persona 先例；R2 对抗 IR-12 A-1：
+        # 未挂会让「写完到夜编前」的个人偏好对任务不可见，击穿首日预期③）
+        out.update(_global_rules_supplement_payload(rec_))
         return out
     out = {"global_rules_version": cur,
            "global_rules_md": rec_["prompt_md"],
@@ -368,6 +373,8 @@ def _global_rules_payload(rec: dict | None,
             f"个人偏好已从 v{have_global_rules_version} 变更为 v{cur}，以本次注入为准；"
             + templates.GLOBAL_RULES_NOTE)
     out.update(_global_rules_stale_notice(store.GLOBAL_CODE, cur))
+    # supplement 恒附（方案 §3.4；R2 对抗 IR-12 A-1 同上）
+    out.update(_global_rules_supplement_payload(rec_))
     return out
 
 
