@@ -268,7 +268,8 @@ def _persona_injection(persona: dict | None, have: int | None) -> dict:
 # ---- v0.8.0 个人偏好层注入（三入口无条件恒注；§1.3 让位声明全覆盖）----
 
 # 未编译 glb 增补上限：总预算才 20 条，10 条未编译等于半层（R2-甲 X3）；
-# 字符帽 2000 与层预算同量——最坏叠加不突破「每单 ≤2000」陈述
+# 条数帽 5；字符帽 2000 与层预算同量（单条 ≤8000 时首条照附可超，属写入帽
+# 8000 的既有语义，比 persona supplement 无字符帽更紧）
 GLOBAL_RULES_SUPPLEMENT_MAX = 5
 _GLOBAL_SUPP_CHARS_CAP = 2000
 

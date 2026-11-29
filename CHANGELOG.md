@@ -35,6 +35,7 @@ jingleAI《优化清单》（2026-11-28）评审落地（实施方案 v3.2，经
 - **over_budget 入积压信号**（WS3c）：超预算 active 行进 backlog 第五信号（anchor=落版时刻，3 天超窗进 scan_notice）；**消化=人工交互式重编压缩**（夜编编译支线不触发、空转阻尼拒压缩型重编——spec status instruction、SCAN_NOTICE_NOTE、AGENT_INSTRUCTION、治理 SKILL 已写明）。
 - **编译素材包补当前体积行 + 四步压缩判据**（WS4/G10/G11）：旧版参考节头加「当前正文 X 字符 / 预算 Y 字符；证据 M 条」（镜像降级不渲染 vNone；v1 首版只给预算行）；type/audience 编译规则同文新增「预算逼近上限 ≥90% 按序压缩：①同源合并（保留各条适用条件）②剔被覆盖/被取代/纯业务口径（列 cull_suggestions）③示例与具体值外置④仍禁抽象掉动作/条件/例外」；治理 SKILL §4 显式对齐同一判据。
 - **零证据新工种首单结构草案引导**（WS9/P5-3）：fallback 指针档 note 追加「首单建议先产出结构骨架（章节/要素清单）请用户确认，再展开全文」——冷启动从反复试错变一次确认（有在世证据档不夹带）。
+- **个人偏好层预算 2000/20 产地（Q3 实测回填，2026-11-29 生产克隆库实测）**：现存可迁个人偏好条款 12 处合计 1888 字符（表头 3 处 126/144/122、缩进 3 处 91/144/115、结构分隔线 142 等，含版本日志行）；去重合并后 glb v1 正文估 400–600 字符，2000 预算留 3 倍以上余量；20 条上限=2000÷约 100 字符/条。
 - **plan_stats 加 `notes` 口径子键**（WS5）：submitted_with_plan / tool_usage_fail / open_blocking_questions / tasks_unevaluated / steps_backfilled / audit 六句一句话口径；playbooks 行补 `size_chars`/`over_budget`（6000 字符阈值）/`rule_count`（6f）。字段名零改动。
 
 ### Fixed
