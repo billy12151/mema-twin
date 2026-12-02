@@ -6,7 +6,9 @@
 - plan_stats 三键：sediment_declared / sediment_declared_empty / sediment_silent（按部署水位 twin_meta.sediment_gate_since_id）
 - 注入面：话术三件套（「advisory 不是命令」退役）/ 同 client 轻注入锚定句 / tool_panel 摘要 / 无 playbook 沉淀提示（频控）
 """
+import json
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -69,6 +71,22 @@ def test_t4_tool_log_with_task_id_counts():
         {"tool": "x", "outcome": "degraded", "purpose": "p", "note": "n"}]})
     r = _t("task_submit", {"task_id": t["id"], "deliverable_md": "d"})
     assert r["ok"] is True
+    # no_plan 三分支之二：tool_log 已过门的 warning 文案（未声明路径）
+    warnings = " ".join(r.get("warnings", []))
+    assert "tool_log 记录过沉淀门" in warnings
+
+
+def test_t13b_declared_warning_falsifies_on_defensive_declaration():
+    # 免计划 + 已有 tool_log + 防御性声明 → 落列 (0,NULL)，warning 不得说「已留痕」
+    t = _task()
+    _t("tool_log", {"task_id": t["id"], "entries": [
+        {"tool": "x", "outcome": "success", "purpose": "p"}]})
+    r = _t("task_submit", {"task_id": t["id"], "deliverable_md": "d",
+                           "no_sediment": True})
+    assert r["ok"] is True
+    warnings = " ".join(r.get("warnings", []))
+    assert "已留痕" not in warnings
+    assert "tool_log 记录过沉淀门" in warnings
 
 
 def test_t5_tool_log_without_task_id_does_not_count():
@@ -232,7 +250,8 @@ def test_t18c_revise_child_judged_on_own_id():
 
 
 def test_t18d_silent_predicate_matches_has_sediment():
-    # 同一判据两处手写（_plan_stats.silent SQL 与 has_sediment）漂移防线
+    # 同一判据两处手写（_plan_stats.silent SQL 与 has_sediment）漂移防线：
+    # 逐任务谓词对拍 + 聚合口径只计 t_silent 一行
     t_reflect = _task()
     steps = _plan(t_reflect["id"])
     _t("step_update", {"step_id": steps[0]["id"], "status": "done", "reflection": "r"})
@@ -246,6 +265,15 @@ def test_t18d_silent_predicate_matches_has_sediment():
         conn.commit()
         conn.close()
         assert exec_actions.has_sediment(db.connect(), t["id"]) == (t is not t_silent)
+    # 聚合面：三笔均 submitted 且 no_sediment=0、水位缺省 0——silent 只应计 t_silent
+    assert _t("status", {})["plan_stats"]["sediment_silent"] == 1
+
+
+def test_t15_help_carries_sediment_gate_doc():
+    r = _t("help", {"topic": "task_submit"})
+    text = json.dumps(r, ensure_ascii=False)
+    assert "no_sediment" in text
+    assert "sediment_gate" in text
 
 
 def test_t18e_watermark_excludes_legacy_rows():
@@ -367,18 +395,30 @@ def test_t24_playbook_rules_carry_new_format_sentences():
     assert "## 工具面板 / ## 路径与顺序" in material
 
 
-def test_t26_no_playbook_branch_leaves_last_used_untouched():
-    conn = db.connect()
-    before = conn.execute("SELECT COUNT(*) AS c FROM twin_playbooks").fetchone()["c"]
-    conn.close()
+def test_t26_no_playbook_branch_leaves_playbooks_table_untouched():
+    # 无 playbook 分支（工种+global 均无）只写频控 meta 键，不触碰 playbooks 表
+    # （该分支没有任何 playbook 行可更新 last_used——分支可写面只有 twin_meta）
     out: dict = {}
     conn = db.connect()
     playbook_actions.inject_playbook(conn, out, "void_type", {"client": "j"})
     conn.close()
     conn = db.connect()
-    after = conn.execute("SELECT COUNT(*) AS c FROM twin_playbooks").fetchone()["c"]
+    count = conn.execute("SELECT COUNT(*) AS c FROM twin_playbooks").fetchone()["c"]
+    meta_keys = [r["key"] for r in conn.execute(
+        "SELECT key FROM twin_meta WHERE key LIKE 'playbook_gap_noted:%'")]
     conn.close()
-    assert before == after == 0
+    assert count == 0
+    assert meta_keys == ["playbook_gap_noted:j:void_type"]
+
+
+def test_copy_prompts_for_gate_are_in_place():
+    # 「提示句跟状态走」教训的高价值面：四处新文案子串在场
+    ta = Path("mema_twin/task_actions.py").read_text(encoding="utf-8")
+    assert "按 reason 处理后直接重试 task_submit" in ta  # hint 变体（F2）
+    assert "本轮已按无沉淀声明收口并留痕" in ta  # 成功 guidance 回执（§5#5）
+    assert "收口会被" in ta and "no_sediment=true" in ta  # task_start 预防句（F1）
+    scan = Path("mema_twin/scan.py").read_text(encoding="utf-8")
+    assert "另看 plan_stats.sediment_silent" in scan  # 夜编 spec 增句
 
 
 def test_material_renders_no_sediment_declaration():

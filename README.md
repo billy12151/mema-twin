@@ -120,7 +120,9 @@ for fallback and human review).
   标注实际来源、回退时 note 明示「global 通用」）——**连续性分级**：同一宿主
   （last_used_client）重复使用只轻注入全文+近期验证提示，换宿主重注入并要求
   `available_tools`（下次 task_start 传，服务端逐条比对工具面板回 `tool_gap`）；
-  playbook 是 advisory 参考，与实际环境冲突按实际执行。`playbook_rollback` 同
+  playbook 话术 v0.8.1 定版：与任务目标重叠条目（对照目的段）的首选路径是默认
+  执行路径，偏离仅限两情形（目的段不匹配 / 环境事实冲突）且须 tool_log 留痕，
+  按 playbook 执行失败不追责（先走条目内降级链）。`playbook_rollback` 同
   persona rollback 语义。
 - **升级提示（v0.4）**：daemon 线程每 24h 拉 GitHub（raw + API 双通道）比对 pyproject
   版本，`twin_notices` 随 ok 响应携带（update_available 7 天/版本抑制；post_upgrade
@@ -147,7 +149,7 @@ for fallback and human review).
 | `step_update` | 步骤状态机打卡（六态；to=in_progress 过三门：blocking 疑问→依赖→单一 in_progress）；done/failed 闭环（failed 必带 reflection；done 可带 reflection 记「下次怎么做」，夜间提炼进 playbook——须迁 done 那一次带，后补不写入（响应明示「未写入」并指路 tool_log）；pending 直跳标 backfilled 追认） |
 | `plan_revise` | 修订单次提交：steps_remove（仅 pending 且不被本代未删步骤依赖）/ steps_update（改 deps/状态走状态机）/ steps_add / answers（open_questions 写回解锁 blocking） |
 | `tool_log` | 批量记工具经验（v0.4.7 批量：entries 1..50 条；tool/purpose/outcome ∈ success/fail/degraded，可附 note/skill_digest；字段帽 tool≤100/purpose≤500/note≤500/skill_digest≤500）；带 task_id 的记录进 task_evaluate 素材（playbook 素材），不带 task_id 的只留痕——工具路径/踩坑类经验写 note，不要 twin.write |
-| `task_submit` | 提交交付稿并收口（**submit 即终点**，v0.3.8 无评审环），落盘 `deliverables/task-N.md`；建过计划的任务收口门拦未闭环步骤；未建计划的交付附经验流失提醒（advisory：执行经验不进 playbook，重复型工作下次先 plan_set）；outcome 自动 success；open blocking 疑问仅警告；交付后：用户对产物的反馈里，对写法的通用要求（换一个需求、或换一个项目仍适用、且非项目特有约定）走 twin.write 沉淀，本次需求的业务口径变更不沉淀，本次执行中没来得及记的路径与踩坑走 tool_log(task_id, note)——此时步骤都已 done，补 step_update(done) 带 reflection 不会写入；v0.4.7 起可带 `steps`（同 step_update 批量结构且须属本任务）先补打卡再收口一次往返，steps 已落库后被拒时响应带 `steps_applied`，修正后直接重试无需重新打卡 |
+| `task_submit` | 提交交付稿并收口（**submit 即终点**，v0.3.8 无评审环），落盘 `deliverables/task-N.md`；建过计划的任务收口门拦未闭环步骤；v0.8.1 沉淀门：无带 task_id 的 tool_log 且无步骤反思且未声明时收口被打回一次（gate=sediment_gate），带 `no_sediment=true`（可附 no_sediment_reason≤200）声明放行留痕，有任一记录则零感知；未建计划任务的经验通路只有 tool_log，重复型工作下次先 plan_set；outcome 自动 success；open blocking 疑问仅警告；交付后：用户对产物的反馈里，对写法的通用要求（换一个需求、或换一个项目仍适用、且非项目特有约定）走 twin.write 沉淀，本次需求的业务口径变更不沉淀，本次执行中没来得及记的路径与踩坑走 tool_log(task_id, note)——此时步骤都已 done，补 step_update(done) 带 reflection 不会写入；v0.4.7 起可带 `steps`（同 step_update 批量结构且须属本任务）先补打卡再收口一次往返，steps 已落库后被拒时响应带 `steps_applied`，修正后直接重试无需重新打卡 |
 | `task_resume` / `task_revise` / `task_close` | 续作进行中任务（仅 planning，恢复 todos + 深拷贝未完结计划到新 task_id）/ 已交付任务修订返工（仅 submitted，子任务回 planning 记 lineage + 同款深拷贝；v0.4.8 起按 task_resume 同款注入 persona/未编译增补/受众画像/playbook，不恢复 todos）/ 显式关闭进行中任务（outcome=failed\|superseded，未闭环步骤批量 skipped(closed)） |
 | `task_evaluate` | 打包水位后已闭环任务的执行记录（reflection/tool_log/步骤路径）出 playbook 素材包（夜间任务调用；水位单调，可显式补评估） |
 | `playbook_submit` / `playbook_rollback` | playbook 落版（origin=scheduled 过验证门：溯源/素材回声 G1/无标题 G2/空转阻尼；交互式只警告）与回滚（省略 version 回上一版） |

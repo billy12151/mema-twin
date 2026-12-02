@@ -828,7 +828,7 @@ def _action_task_submit(data: dict) -> dict:
         payload.setdefault("hint", "所附 steps 已落库（打卡幂等）——" + (
             "按 open_steps 清单补齐/修正后直接重试 task_submit，无需重新打卡"
             "（若计划已被重建，按新清单重新对账）" if "open_steps" in payload else
-            "按 reason 给出的两条出路处理后直接重试 task_submit（已落库的打卡无需重做）"))
+            "按 reason 处理后直接重试 task_submit（已落库的打卡无需重做）"))
         if steps_noop_reflection:
             # W2.1 同口径（轮2 A/B P1）：批量路径逐条 guidance 不上浮，幂等打卡
             # 所带 reflection 被静默丢弃——被拒路径在 hint、成功路径在 guidance
@@ -937,8 +937,11 @@ def _action_task_submit(data: dict) -> dict:
     if no_plan:
         # v0.8.1：三分支跟状态走——免计划+未声明+成功收口的唯一可能是已有带
         # task_id 的 tool_log（无计划⇒无步骤⇒无反思），旧文案「未声明」会诱导
-        # 交付后补记噪音；「不会进入 playbook 沉淀」的旧劝导语境也随门失效
-        detail = ("本次收口已按无沉淀声明放行（已留痕）" if no_sediment else
+        # 交付后补记噪音；「不会进入 playbook 沉淀」的旧劝导语境也随门失效。
+        # 声明侧谓词与 UPDATE 落列条件一致（no_sediment and not has_sed）——
+        # 有沉淀时的防御性声明没落列，不能说「已留痕」
+        detail = ("本次收口已按无沉淀声明放行（已留痕）"
+                  if (no_sediment and not has_sed) else
                   "本次已凭带 task_id 的 tool_log 记录过沉淀门，会进夜间评估")
         out.setdefault("warnings", []).append(
             "[经验沉淀] 本任务未建执行计划，执行经验唯一通路是 tool_log(task_id)"
