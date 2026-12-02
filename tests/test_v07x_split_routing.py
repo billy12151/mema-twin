@@ -98,7 +98,7 @@ def test_t4_tool_log_doc_in_help_and_response():
 def test_t5_done_reflection_enters_evaluate_material():
     t, _ = _plan_to_done(reflection="下次先确认模板版本再动手")
     sub = server._twin_impl("task_submit",
-                            {"task_id": t["id"], "deliverable_md": "# 周报"})
+                            {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 周报"})
     assert sub["ok"]
     ev = server._twin_impl("task_evaluate", {})
     assert ev["ok"] and ev["task_count"] >= 1
@@ -125,7 +125,7 @@ def test_t6b_submit_steps_noop_reflection_surfaced_on_success():
     # 轮2 A/B P1：全闭环任务的 task_submit 带 steps 批量补 reflection 必然全
     # no_op——成功收口路径也要显式计数（被拒路径此前已有 hint，成功路径曾静默）
     t, plan = _plan_to_done()
-    sub = server._twin_impl("task_submit", {
+    sub = server._twin_impl("task_submit", {"no_sediment": True, 
         "task_id": t["id"], "deliverable_md": "# 周报",
         "steps": [{"step_id": plan["steps"][0]["id"], "status": "done",
                    "reflection": "收口时顺手补的反思"},
@@ -141,7 +141,7 @@ def test_t6b_submit_steps_noop_reflection_surfaced_on_success():
         {"title": "取数"}]})
     server._twin_impl("step_update", {"step_id": plan2["steps"][0]["id"],
                                       "status": "done"})
-    sub2 = server._twin_impl("task_submit", {
+    sub2 = server._twin_impl("task_submit", {"no_sediment": True, 
         "task_id": t2["id"], "deliverable_md": "# 周报2",
         "steps": [{"step_id": plan2["steps"][0]["id"], "status": "done"}]})
     assert sub2["ok"]
@@ -152,7 +152,7 @@ def test_t6b_submit_steps_noop_reflection_surfaced_on_success():
 def test_t7_tool_log_without_task_id_stays_out_of_material():
     t, _ = _plan_to_done()
     sub = server._twin_impl("task_submit",
-                            {"task_id": t["id"], "deliverable_md": "# 周报"})
+                            {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 周报"})
     assert sub["ok"]
     res = server._twin_impl("tool_log", {"entries": [
         {"tool": "裸记工具", "purpose": "无任务留痕", "outcome": "success",

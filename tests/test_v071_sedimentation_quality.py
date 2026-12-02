@@ -64,7 +64,7 @@ def test_t1_judgment_phrase_at_every_position():
 def test_t2_task_submit_guidance_writes_only_style_rules():
     t = flow.insert_task(brief="写周报", status="planning", dims=_dims())
     out = server._twin_impl("task_submit",
-                            {"task_id": t["id"], "deliverable_md": "# 周报\n"})
+                            {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 周报\n"})
     assert out["ok"]
     assert "换一个需求" in out["guidance"]
     assert "业务口径变更不沉淀" in out["guidance"]

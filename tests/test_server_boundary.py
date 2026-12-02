@@ -135,7 +135,7 @@ def test_write_no_ghost_pending_on_gate_reject():
 def test_revise_child_is_planning():
     """v0.3.8：已交付任务的修订子任务回 planning 重走，parent 进 superseded。"""
     t = flow.insert_task(brief="T", status="planning", dims={})
-    server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# v1"})
+    server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# v1"})
     r = server._twin_impl("task_revise", {"task_id": t["id"], "revision_reason": "返工"})
     assert r["ok"] and r["status"] == "planning"
     child = flow.get_task(r["task_id"])
@@ -160,7 +160,7 @@ def test_submit_after_supersede_rejected():
     """对抗#4：被让位的任务不能再 submit 复活。"""
     t = flow.insert_task(brief="T", status="planning", dims={})
     flow.set_status(t["id"], "superseded", reason="让位")
-    r = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "x"})
+    r = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "x"})
     assert r.get("ok") is False
 
 
@@ -1109,7 +1109,7 @@ def test_submit_file_write_failure_downgraded(monkeypatch):
     def boom_os(tid, md):
         raise OSError("disk full")
     monkeypatch.setattr(flow, "write_deliverable_file", boom_os)
-    r = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# 稿"})
+    r = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 稿"})
     assert r["ok"] is True and flow.get_task(t["id"])["status"] == "submitted"
     assert any("写入失败" in w for w in r["warnings"])
 
@@ -1118,13 +1118,13 @@ def test_submit_file_write_failure_downgraded(monkeypatch):
         import sqlite3 as _s
         raise _s.OperationalError("database is locked")
     monkeypatch.setattr(flow, "write_deliverable_file", boom_db)
-    r2 = server._twin_impl("task_submit", {"task_id": t2["id"], "deliverable_md": "# 稿"})
+    r2 = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t2["id"], "deliverable_md": "# 稿"})
     assert r2["ok"] is True and any("写入失败" in w for w in r2["warnings"])
 
 
 def test_submit_deliverable_file_written():
     t = flow.insert_task(brief="T", status="planning", dims={})
-    r = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# 交付稿"})
+    r = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 交付稿"})
     assert r["ok"] and r["deliverable_path"].endswith(f"task-{t['id']}.md")
     from pathlib import Path
     assert Path(r["deliverable_path"]).read_text(encoding="utf-8") == "# 交付稿"
@@ -1150,7 +1150,7 @@ def test_open_tasks_counts_planning_only():
     t = flow.insert_task(brief="T", status="planning", dims={})
     s1 = server._twin_impl("status", {})
     assert s1["open_tasks"] == base + 1
-    server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "x"})
+    server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "x"})
     s2 = server._twin_impl("status", {})
     assert s2["open_tasks"] == base
 
@@ -1196,7 +1196,7 @@ def test_submit_file_written_from_fresh_reread(monkeypatch):
         calls["n"] += 1
         return d
     monkeypatch.setattr(flow, "get_task", fake_get)
-    r = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# 旧稿"})
+    r = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 旧稿"})
     assert r["ok"]
     from pathlib import Path
     assert Path(r["deliverable_path"]).read_text(encoding="utf-8") == "# 并发更新后的稿"
@@ -1415,7 +1415,7 @@ def _submitted_report():
     ids = {s["seq"]: s["id"] for s in plan["steps"]}
     server._twin_impl("step_update", {"step_id": ids[1], "status": "done"})
     server._twin_impl("step_update", {"step_id": ids[2], "status": "done"})
-    r = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# v1"})
+    r = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# v1"})
     assert r["ok"]
     return t["id"]
 

@@ -55,7 +55,9 @@ CREATE TABLE IF NOT EXISTS twin_tasks(
   loop_id INTEGER,
   outcome TEXT,
   available_tools TEXT,
-  deliverable_copied INTEGER NOT NULL DEFAULT 0
+  deliverable_copied INTEGER NOT NULL DEFAULT 0,
+  no_sediment INTEGER NOT NULL DEFAULT 0,
+  no_sediment_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_twin_tasks_status ON twin_tasks(status);
 CREATE TABLE IF NOT EXISTS twin_meta(

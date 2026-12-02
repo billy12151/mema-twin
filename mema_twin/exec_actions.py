@@ -1204,6 +1204,44 @@ def submit_gate(conn, task_id: int) -> dict | None:
                            for r in open_rows]}
 
 
+def has_sediment(conn, task_id: int) -> bool:
+    """沉淀门判据（v0.8.1）：本任务 ≥1 条非空步骤反思，或 ≥1 条 tool_usage 记录。
+    口径同 playbook 溯源门两源（playbook_actions 溯源校验 UNION ALL 语义）。
+    注：SQLite TRIM 只去 ASCII 空格、Python strip() 去全部空白，唯一分歧是
+    「纯全角空格 reflection」判宽放行——沉淀门放行方向宁宽勿严，接受该分歧。
+    不带 task_id 的 tool_log 不算沉淀（进不了夜间评估素材，挡门会制造假满足）。
+    删除通道盘点：tool_usage 全仓仅 INSERT；steps reflection 经 COALESCE 不可
+    从非空写空，唯一删除通道是 plan_revise 删 pending 步骤（独立动作、竞窗方向
+    =误放行侧无害）——窗口内沉淀近似只增不减，供调用方做单点判定依据。"""
+    row = conn.execute(
+        "SELECT (EXISTS(SELECT 1 FROM twin_plan_steps WHERE task_id=?"
+        " AND reflection IS NOT NULL AND TRIM(reflection)!='')"
+        " OR EXISTS(SELECT 1 FROM twin_tool_usage WHERE task_id=?)) AS has",
+        (int(task_id), int(task_id))).fetchone()
+    return bool(row["has"])
+
+
+def sediment_gate(conn, task_id: int, no_sediment: bool,
+                  no_sediment_reason: str | None) -> dict | None:
+    """沉淀门（v0.8.1，收口门扩展条款·交付完整性）：经验通道全沉默且未显式
+    声明 → 打回一次。判定权在 Agent：真无新经验带 no_sediment=true 声明放行
+    （留痕 twin_tasks.no_sediment/no_sediment_reason 列，供夜报比率复核）。
+    返回 None = 放行（有沉淀，或已声明）。快筛单点判定即可：拒绝方向恒安全
+    （发生在收口 UPDATE 之前，任务行零漂移），放行方向宁宽勿严。"""
+    if no_sediment or has_sediment(conn, task_id):
+        return None
+    return {
+        "ok": False, "error": "invalid_input", "gate": "sediment_gate",
+        "reason": ("本轮无经验沉淀（无带 task_id 的 tool_log 记录、无步骤反思）。"
+                   "二选一：① 确实无新经验——重试 task_submit 带 no_sediment=true"
+                   "（可附 no_sediment_reason，≤200 字符）声明后放行并留痕；"
+                   "② 有值得记的路径/踩坑——先 tool_log(task_id, entries=[{tool, "
+                   "outcome∈success/fail/degraded, purpose, note}]) 一条即可，"
+                   "再 task_submit。判定范围仅本任务 id，父任务/历史任务的记录"
+                   "不计入；修订类小改可径直走出路①声明。"),
+    }
+
+
 def blocking_questions_warning(conn, task_id: int) -> list[str]:
     rows = conn.execute(
         "SELECT id, question FROM twin_plan_questions"

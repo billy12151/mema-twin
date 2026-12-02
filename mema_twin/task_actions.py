@@ -710,7 +710,9 @@ def _action_task_start(data: dict) -> dict:
         "计划中有没把握、或你确认不了的点，写进 plan_set 的 open_questions"
         "（要紧的标 blocking=true）先与用户澄清——答复经 plan_revise(answers=…)"
         " 写回。完成后 twin(action=\"task_submit\") 交付收口"
-        "（未闭环步骤会被拦）。",
+        "（未闭环步骤会被拦；执行中若既无 tool_log 留痕也无步骤反思，收口会被"
+        "沉淀门打回一次——执行中随手 tool_log(task_id) 记一条非常规路径，或确无"
+        "新经验时收口直接带 no_sediment=true）。",
         channel="task_start")
     if _guidance is not None:
         out["guidance"] = _guidance
@@ -770,6 +772,27 @@ def _action_task_submit(data: dict) -> dict:
     if err := _brief_guard(str(data.get("brief") or "").strip()):
         # brief 可选覆盖 update_deliverable，超长同样打回（对抗评审轮2 P2-5）
         return {"ok": False, "error": "invalid_input", "field": "brief", "reason": err}
+    # 沉淀门声明参数（v0.8.1）：显式类型校验（0.7.2 compact 非布尔硬拒先例——
+    # 字符串 "false" 经 bool() 会变 True，等于伪造声明，不能宽收）
+    no_sediment_raw = data.get("no_sediment")
+    if no_sediment_raw is not None and not isinstance(no_sediment_raw, bool):
+        # 硬拒保留但回显实收值（宿主一次自纠，不猜自己错哪）
+        return {"ok": False, "error": "invalid_input", "field": "no_sediment",
+                "reason": f"必须是布尔字面量 true/false（收到 {no_sediment_raw!r}；"
+                          "true=声明本轮无新经验——去掉引号/改用 JSON 布尔后重试）"}
+    no_sediment = bool(no_sediment_raw)
+    no_sediment_reason_raw = data.get("no_sediment_reason")
+    if no_sediment_reason_raw is not None and not isinstance(no_sediment_reason_raw, str):
+        # 与 no_sediment 同款严格类型校验：str() 会把 int/bool 静默转串
+        return {"ok": False, "error": "invalid_input", "field": "no_sediment_reason",
+                "reason": "必须是字符串"}
+    no_sediment_reason = (no_sediment_reason_raw or "").strip() or None
+    if no_sediment_reason is not None and len(no_sediment_reason) > 200:
+        return {"ok": False, "error": "invalid_input", "field": "no_sediment_reason",
+                "reason": "超长（上限 200 字符）"}
+    if no_sediment_reason is not None and not no_sediment:
+        return {"ok": False, "error": "invalid_input", "field": "no_sediment_reason",
+                "reason": "只在 no_sediment=true 时有意义（本轮有沉淀，无需声明）"}
     # 附带补打卡（v0.4.7）：steps 在独立事务先落库——位于全部廉价校验之后、gate
     # 预检之前；与收口非同一事务（既有 task_submit 本就跨多连接）。steps 落库后
     # 的一切拒绝路径都带 steps_applied + 重试引导（打卡幂等，修正后直接重交）。
@@ -802,9 +825,10 @@ def _action_task_submit(data: dict) -> dict:
             return payload
         payload = dict(payload)
         payload["steps_applied"] = steps_applied
-        payload.setdefault("hint", "所附 steps 已落库（打卡幂等）——按 open_steps 清单"
-                                   "补齐/修正后直接重试 task_submit，无需重新打卡"
-                                   "（若计划已被重建，按新清单重新对账）")
+        payload.setdefault("hint", "所附 steps 已落库（打卡幂等）——" + (
+            "按 open_steps 清单补齐/修正后直接重试 task_submit，无需重新打卡"
+            "（若计划已被重建，按新清单重新对账）" if "open_steps" in payload else
+            "按 reason 给出的两条出路处理后直接重试 task_submit（已落库的打卡无需重做）"))
         if steps_noop_reflection:
             # W2.1 同口径（轮2 A/B P1）：批量路径逐条 guidance 不上浮，幂等打卡
             # 所带 reflection 被静默丢弃——被拒路径在 hint、成功路径在 guidance
@@ -821,10 +845,20 @@ def _action_task_submit(data: dict) -> dict:
         # 采纳率提醒（v0.4.4 W1）：无计划交付=执行经验静默流失——advisory 警告
         # 把流失变成可见信号；含 replanned 跳过行的任务算有计划（has_plan 行存在性）
         no_plan = not exec_actions.has_plan(gate_conn, int(tid))
+        # 沉淀门快筛（v0.8.1）：steps 补打卡已在上方独立事务落库——提交时顺手
+        # 带 reflection 的批量打卡能被谓词看到。单点判定即可：拒绝发生在收口
+        # UPDATE 之前（任务行零漂移，重试是一等路径）；放行方向宁宽勿严（steps/
+        # tool_usage 无删除通道，窗口内沉淀近似只增不减——唯一例外 plan_revise
+        # 删 pending 步骤，方向落在误放行侧，无害）
+        has_sed = exec_actions.has_sediment(gate_conn, int(tid))
+        sediment_reject = exec_actions.sediment_gate(
+            gate_conn, int(tid), no_sediment, no_sediment_reason)
     finally:
         gate_conn.close()
     if gate is not None:
         return _with_steps(gate)
+    if sediment_reject is not None:
+        return _with_steps(sediment_reject)
     # submit 即快照会话 todos 进任务行（plan-mode submit_plan 同款），resume 才有得恢复；
     # 空会话传 None 保留原快照（review#5：空列表会把 COALESCE 当真值清掉 todos）
     session_todos = flow.current_todos(data.get("session"))
@@ -837,12 +871,18 @@ def _action_task_submit(data: dict) -> dict:
     try:
         cur = conn.execute(
             "UPDATE twin_tasks SET status='submitted', reason=COALESCE(?, reason),"
-            " decided_at=?, outcome='success' WHERE id=? AND status='planning'"
+            " decided_at=?, outcome='success',"
+            " no_sediment=?, no_sediment_reason=? WHERE id=? AND status='planning'"
             " AND NOT EXISTS(SELECT 1 FROM twin_plan_steps WHERE task_id=?"
             " AND status IN"
             f" ({','.join('?' * len(exec_actions.STEP_OPEN_STATUSES))}))",
-            (str(data.get("note") or "").strip() or None, db.now_iso(), int(tid),
-             int(tid), *exec_actions.STEP_OPEN_STATUSES))
+            (str(data.get("note") or "").strip() or None, db.now_iso(),
+             # 落列条件：真无沉淀才记声明（有沉淀时的声明属防御性冗余，落 0 且
+             # reason 置 NULL——防 no_sediment=0 但 reason 非空的困惑形态，
+             # 声明率口径保持纯）；未声明正常收口写 (0, None) 与列默认等值
+             int(no_sediment and not has_sed),
+             no_sediment_reason if (no_sediment and not has_sed) else None,
+             int(tid), int(tid), *exec_actions.STEP_OPEN_STATUSES))
         if cur.rowcount == 0:
             row = conn.execute("SELECT status FROM twin_tasks WHERE id=?",
                                (int(tid),)).fetchone()
@@ -870,6 +910,10 @@ def _action_task_submit(data: dict) -> dict:
                               "踩坑走 tool_log(task_id, note)——此时步骤都已 done，补 "
                               "step_update(done) 带 reflection 不会写入；需要返工走 "
                               "task_revise 生成修订任务。")}
+    if no_sediment and not has_sed and not no_plan:
+        # v0.8.1 沉淀门：真无沉淀声明收口的留痕回执（免计划场景 no_plan warning
+        # 已覆盖，不双报稀释信噪比）
+        out["guidance"] += "本轮已按无沉淀声明收口并留痕（no_sediment），夜编比率可查。"
     if steps_noop_reflection:
         # W2.1 成功收口路径（轮2 A/B P1 双实锤）：全闭环任务的批量补打卡必然
         # 全 no_op，逐条 guidance 被 steps 路径吞掉——丢弃告知在此上浮，
@@ -891,10 +935,15 @@ def _action_task_submit(data: dict) -> dict:
         # blocking 未解答疑问只警告不拒（v3.3 ⑥：防 owner 口头答复未写回的误伤）
         out.setdefault("warnings", []).extend(block_warnings)
     if no_plan:
+        # v0.8.1：三分支跟状态走——免计划+未声明+成功收口的唯一可能是已有带
+        # task_id 的 tool_log（无计划⇒无步骤⇒无反思），旧文案「未声明」会诱导
+        # 交付后补记噪音；「不会进入 playbook 沉淀」的旧劝导语境也随门失效
+        detail = ("本次收口已按无沉淀声明放行（已留痕）" if no_sediment else
+                  "本次已凭带 task_id 的 tool_log 记录过沉淀门，会进夜间评估")
         out.setdefault("warnings", []).append(
-            "[经验沉淀] 本任务未建执行计划，执行经验（步骤路径/失败反思/工具记录）"
-            "不会进入 playbook 沉淀。若属重复执行型工作：下次开工先 "
-            "twin(action=\"plan_set\")；若属一次性事务：下次无需 task_start 建档。")
+            "[经验沉淀] 本任务未建执行计划，执行经验唯一通路是 tool_log(task_id)"
+            f"（{detail}）。重复执行型工作：下次开工先 "
+            "twin(action=\"plan_set\")；一次性事务：下次无需 task_start 建档。")
     return out
 
 

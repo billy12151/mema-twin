@@ -45,11 +45,11 @@ def test_submit_is_terminal(env):
     """v0.3.8：task_submit 即终点——planning → submitted 后无任何迁移入口。"""
     from mema_twin import server
     t = flow.insert_task(brief="T", status="planning", dims=_dims())
-    r = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# 稿"})
+    r = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 稿"})
     assert r["ok"] and "deliverable_path" in r
     assert flow.get_task(t["id"])["status"] == "submitted"
     # 再提交/关闭/续作一律拒绝（终态）；唯一出路是 task_revise
-    r2 = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# 又"})
+    r2 = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 又"})
     assert r2.get("ok") is False
     r3 = server._twin_impl("task_resume", {"task_id": t["id"]})
     assert r3.get("ok") is False and "task_revise" in r3.get("reason", "")
@@ -81,7 +81,7 @@ def test_revise_lineage(env):
     """v0.3.8：revise 仅收 submitted，子任务回 planning 重走。"""
     from mema_twin import server
     t = flow.insert_task(brief="T", status="planning", dims=_dims())
-    server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# v1"})
+    server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# v1"})
     child = server._twin_impl("task_revise", {"task_id": t["id"],
                                               "brief": "T'", "revision_reason": "补风险节"})
     assert child["ok"] and child["status"] == "planning" and child["iteration"] == 1
@@ -123,12 +123,12 @@ def test_submit_then_revise_new_round(env):
     """v0.3.8：交付后返工 = revise 生成 planning 子任务重走，而非同任务重提交。"""
     from mema_twin import server
     t = flow.insert_task(brief="T", status="planning", dims=_dims())
-    r1 = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "v1"})
+    r1 = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "v1"})
     assert r1["ok"] and "round" not in r1
     r2 = server._twin_impl("task_revise", {"task_id": t["id"],
                                     "deliverable_md": "v2 带数字", "revision_reason": "缺数字"})
     assert r2["ok"] and r2["status"] == "planning"
-    r3 = server._twin_impl("task_submit", {"task_id": r2["task_id"], "deliverable_md": "v2 带数字"})
+    r3 = server._twin_impl("task_submit", {"no_sediment": True, "task_id": r2["task_id"], "deliverable_md": "v2 带数字"})
     assert r3["ok"] and flow.get_task(r2["task_id"])["status"] == "submitted"
 
 
@@ -136,7 +136,7 @@ def test_submit_snapshots_session_todos_for_resume(env):
     from mema_twin import server
     flow.set_session_todos("sx", [{"content": "a", "status": "pending"}])
     t = flow.insert_task(brief="T", status="planning", dims=_dims())
-    r = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "d",
+    r = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "d",
                                     "session": "sx"})
     assert r["ok"]
     # 行内 todos 已随 submit 快照
@@ -254,7 +254,7 @@ def _submitted(brief="T"):
     （库隔离由 conftest autouse 兜底，无需 env 参数。）"""
     from mema_twin import server
     t = flow.insert_task(brief=brief, status="planning", dims=_dims())
-    r = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# v1"})
+    r = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# v1"})
     assert r["ok"]
     return t["id"]
 

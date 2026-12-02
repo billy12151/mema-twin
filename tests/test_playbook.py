@@ -44,7 +44,7 @@ def _closed_task(reflection="模板错位——应先确认模板版本"):
         server._twin_impl("step_update", {"step_id": ids[1], "status": "in_progress"})
     server._twin_impl("step_update", {"step_id": ids[1], "status": "done"})
     server._twin_impl("step_update", {"step_id": ids[2], "status": "done"})
-    sub = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# 周报"})
+    sub = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 周报"})
     assert sub["ok"]
     return t
 

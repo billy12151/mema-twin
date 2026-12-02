@@ -5,7 +5,7 @@ description: mema-twin 夜间治理/编译会话专用：twin_nightly_compile �
 
 # mema-twin 夜间治理手册
 
-> 对齐服务端 **v0.8.0**。流程单一真源是 `mema_twin/scan.py` 的 `SCHEDULED_TASKS_SPEC`
+> 对齐服务端 **v0.8.1**。流程单一真源是 `mema_twin/scan.py` 的 `SCHEDULED_TASKS_SPEC`
 > （建任务时随 scan_notice 的 setup 下发；v0.6 起 calls 的说明文本在 `instruction` 键、
 > `data` 只放真参数——照抄 data 不会撞未知键硬拒）——与本文件不一致时**以 scan.py 为准**；
 > 动作入参与基础语义以 `twin(action="help")` 为准（可 `help(topic=<动作名>)` 单查）。
@@ -16,11 +16,11 @@ description: mema-twin 夜间治理/编译会话专用：twin_nightly_compile �
 - 无人值守一次性会话（凌晨用户不在场）：**不向用户提问**、不代裁 pending；twin v0.5.0 起无 mema_notices，如见到该键属旧版残留，忽略
 - 两支线**顺序执行、各自无素材早退**：①执行经验评估在前（轻且快，防被最重的编译段吃掉会话预算后永远轮不到；水位在，漏一晚次晚自动补）②persona 编译在后——编译段内**个人偏好层（glb）排最前**（它最轻且影响全部任务，v0.8.0）
 - 工具出错跳过并如实记录，同一项最多重试一次
-- 收尾输出汇总：各类型前后版本号与吸收证据数、每个重编 persona 的顶层条数前后变化、「版本间变更」里的「转 playbook / 技能文档候选」清单（只汇总不安置）、晨报「建议作废」清单（通篇业务口径的证据、被同源合并完全覆盖的证据、被新证据取代的旧证据、纯工具条款证据、拆半后丢弃的业务口径半句：memory_id + 一句理由，只汇总不安置；同一旧证据同时出现在「版本间变更」取代注明与本清单属预期，前者是归因记录、后者是行动清单；本清单同时以 submit 的 cull_suggestions 参数传回落库）、status 的 pending_count 与未收口任务数各一句、status.cull_suggestions 待裁一行（含 glb 清单）与 over_budget（超预算 active，消化=人工交互式压缩，夜编无法自愈）一行（twin v0.5.0 起无 mema_notices，如见到该键属旧版残留，忽略）
+- 收尾输出汇总：各类型前后版本号与吸收证据数、每个重编 persona 的顶层条数前后变化、「版本间变更」里的「转 playbook / 技能文档候选」清单（只汇总不安置）、晨报「建议作废」清单（通篇业务口径的证据、被同源合并完全覆盖的证据、被新证据取代的旧证据、纯工具条款证据、拆半后丢弃的业务口径半句：memory_id + 一句理由，只汇总不安置；同一旧证据同时出现在「版本间变更」取代注明与本清单属预期，前者是归因记录、后者是行动清单；本清单同时以 submit 的 cull_suggestions 参数传回落库）、status 的 pending_count 与未收口任务数各一句、status.cull_suggestions 待裁一行（含 glb 清单）与 over_budget（超预算 active，消化=人工交互式压缩，夜编无法自愈）一行、沉淀门看板两行（v0.8.1）：plan_stats.sediment_silent>0 属**门失效**如实报警一行（部署水位后应恒为 0），sediment_declared（含 declared_empty）对 tasks_submitted 的声明率明显偏高时列一行供 owner 复核（不代裁）（twin v0.5.0 起无 mema_notices，如见到该键属旧版残留，忽略）
 
 ## ①执行经验评估支线
 
-1. `status`：plan_stats.tasks_unevaluated=0 → 评估支线整体跳过（无素材不空转）
+1. `status`：plan_stats.tasks_unevaluated=0 → 评估支线整体跳过（无素材不空转）；顺带看 sediment_silent / sediment_declared（v0.8.1 沉淀门看板，收尾汇总口径见总则）
 2. `task_evaluate` **必传 `origin="scheduled"`**（唯一合法值；夜间来源标记，验证门与空转阻尼仅对 scheduled 生效）：积压全部消化（无超窗信号）后清除夜编会话领走的积压提醒章（v0.6.1 条件清；积压未消化时章保留，把提醒还给白天的人类会话）。无 task_ids 取未评估收口任务（≤10，limit 实际 clamp 1..10）；响应 task_count=0 则支线结束
 3. 素材只含真实执行记录；**分流判据**（v0.6.7 判据补来源与可移植性）：先问可移植性：换宿主、换工具还成立吗？出现参数名、接口路径、调用步骤、报错处理、工具选路 → 不属 persona 规则（去处：步骤记录或技能文档）。playbook 只收执行路径、工具选路、踩坑规避——即「为达成某目的，首选哪条路、降级走什么、兜底怎么办」。不收：产出物的结构/口径/措辞要求（判据：这条经验删掉后交付物本身会变差，如「用户已写内容基本保留」→ 属 twin.write，persona 侧，不要立条）；工具自身的参数用法（改个参数名就能用对 → 属该工具的技能文档）。白天宿主的执行经验入口是 step_update(done, reflection) 与 tool_log(task_id, note)。助记：稿子会被打回的是规则，稿子没差、只是路走弯了的是 playbook。**可复用性判据**：服务端报错文案已自解释的一次性失误自愈（传错参照报错改对）不立条——报错本身会教后续宿主；值得记录的是报错无法自解释、需额外环境知识的坑；同型失误高频复现在收尾汇总标「接口易用性信号」（那是服务端改进项而非经验）。`playbook_submit`：key 用 key_hint（或覆盖面最大的 work_type；跨类型经验用 `'global'`），source_task_ids=素材包全部任务 id；**编译产物每条必须 `<!-- task: N -->` 溯源，写不出来源的条目不得出现**
 4. **无值得沉淀的新经验不提交不落版**

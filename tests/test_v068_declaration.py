@@ -210,7 +210,7 @@ def test_v068_warning_on_resume_and_revise():
     # resume 是本测试首个 attach → 全量码表；seen 槽跨动作共享
     assert "leadership（" in r["have_audience_versions_unknown"]["note"]
     # resume 让位换代：交付与返工都对准新代任务行
-    sub = _t("task_submit", {"task_id": r["new_task_id"], "deliverable_md": "# 交付"})
+    sub = _t("task_submit", {"no_sediment": True, "task_id": r["new_task_id"], "deliverable_md": "# 交付"})
     assert sub["ok"], sub
     rv = _t("task_revise", {"task_id": r["new_task_id"], "revision_reason": "改稿",
                             "have_audience_versions": {"cto": 1}})

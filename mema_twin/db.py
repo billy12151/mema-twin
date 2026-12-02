@@ -284,6 +284,30 @@ def _migrate(conn: sqlite3.Connection, key: str) -> None:
             except sqlite3.OperationalError as e:
                 if "duplicate column" not in str(e).lower():
                     raise
+        # v0.8.1 沉淀门留痕列（沿用 duplicate-column 守卫）
+        if "no_sediment" not in task_cols:
+            try:
+                conn.execute("ALTER TABLE twin_tasks ADD COLUMN no_sediment"
+                             " INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e).lower():
+                    raise
+        if "no_sediment_reason" not in task_cols:
+            try:
+                conn.execute("ALTER TABLE twin_tasks ADD COLUMN no_sediment_reason TEXT")
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e).lower():
+                    raise
+        # 沉淀门部署水位：sediment_silent 统计只看门后增量——历史存量从未过门、
+        # 绝大多数两源皆空，无水位则夜报首晚起夜夜误报。一次性写入，已存在则不动
+        # （重复迁移不前移水位）。【放置约束】必须在 if has_tasks: 块内——合法性
+        # 依赖「twin_tasks 存在 ⇒ twin_meta 存在」（两表同在 _SCHEMA 一个
+        # executescript 原子建）；提到 _migrate 顶层会让全新库首连 OperationalError
+        # 打穿 connect。新装库合法地永不写水位（get_meta 读 0=生而受门，行为正确）。
+        conn.execute(
+            "INSERT INTO twin_meta(key, value) VALUES('sediment_gate_since_id',"
+            " (SELECT COALESCE(MAX(id), 0) FROM twin_tasks))"
+            " ON CONFLICT(key) DO NOTHING")  # twin_meta.key 是 PRIMARY KEY，幂等
     ev_cols = {r["name"] for r in conn.execute("PRAGMA table_info(twin_evidence)")}
     for col, ddl in (("content", "TEXT NOT NULL DEFAULT ''"),
                      ("tags", "TEXT NOT NULL DEFAULT '[]'"),

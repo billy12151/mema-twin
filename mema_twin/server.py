@@ -215,15 +215,22 @@ _HELP_ENTRIES: dict[str, str] = {
                   "响应 have_audience_versions_unknown 警告。"
                   "响应另带 persona_supplement：该 work_type 未编译偏好增补"
                   "（与 prompt 冲突以增补为准；上限 10 条）。"
-                  "响应可带 playbook_md/playbook_note（执行经验 advisory；"
-                  "playbook_key 标注来源=本类型或 global 回退，global 未在本"
-                  "类型验证过）。"
+                  "响应可带 playbook_md/playbook_note（执行经验，v0.8.1 起："
+                  "与任务目标重叠条目的首选路径是默认执行路径，偏离仅限目的段不匹配/"
+                  "环境事实冲突两情形且须 tool_log 留痕；playbook_key 标注来源=本类型"
+                  "或 global 回退，global 未在本类型验证过）。"
+                  "可带 tool_panel＝工具面板节摘要（开局选通道先看它，全文在 "
+                  "playbook_md）；键缺席＝该 playbook 无工具面板节，不是出错。"
                   "client 字段同 write（http 共接时头已带则无需传）。",
     "task_submit": "提交交付稿并收口（submit 即终点，v0.3.8 无评审环）：落盘"
                    "deliverables/task-N.md 审计文件。必填 task_id/deliverable_md；"
                    "可带 todos/session/note；可带 steps（v0.4.7，同 step_update "
                    "批量结构且须属本任务）：先补打卡再收口一次往返——steps 已落库"
                    "后被拒时响应带 steps_applied，修正后直接重试，无需重新打卡。"
+                   "可选 no_sediment=true：显式声明本轮无新经验（可附 no_sediment_reason"
+                   " ≤200 字符）。v0.8.1 沉淀门：无带 task_id 的 tool_log 且无步骤反思"
+                   "且未声明时，收口被打回一次（gate=sediment_gate）——补 tool_log 一条"
+                   "或带声明重试即过；有任一记录则正常收口零感知。"
                    "交付后：用户对产物的反馈里，对写法的通用要求（换一个需求、或换一个"
                    "项目仍适用、且非项目特有约定）走 twin.write 沉淀，本次需求的业务口径"
                    "变更不沉淀；本次执行中没来得及记的路径与踩坑走 tool_log(task_id, note)"
@@ -408,7 +415,8 @@ _ACTION_KEYS: dict[str, frozenset[str]] = {
                              "interpreted_intent",
                              "session", "client"}),
     "task_submit": frozenset({"task_id", "deliverable_md", "todos", "session",
-                              "note", "steps", "brief", "client"}),
+                              "note", "steps", "brief", "no_sediment",
+                              "no_sediment_reason", "client"}),
     "task_resume": frozenset({"task_id", "todos", "session",
                               "have_persona_version", "have_audience_versions",
                               "have_global_rules_version",

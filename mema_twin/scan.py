@@ -88,7 +88,11 @@ SCHEDULED_TASKS_SPEC: dict = {
                                  "交互式重编压缩，夜编无法自愈——收尾汇总列一行留白天"
                                  "处理）。"
                                  "同时看 plan_stats：tasks_unevaluated=0 时评估支线整体"
-                                 "跳过（无素材不空转）；两支线都无素材则本次会话到此结束")},
+                                 "跳过（无素材不空转）；两支线都无素材则本次会话到此结束。"
+                                 "另看 plan_stats.sediment_silent（部署水位后应恒为 0，"
+                                 ">0 属门失效，如实列收尾汇总报警）与 sediment_declared"
+                                 "（含 declared_empty）对 tasks_submitted 的比率（声明率"
+                                 "——明显偏高时收尾汇总列一行供 owner 复核，不代裁）")},
                 {"tool": "twin", "action": "task_evaluate",
                  "data": {"origin": "scheduled"},
                  "instruction": ("origin=scheduled 必传——夜间来源标记，验证门与"

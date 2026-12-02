@@ -34,7 +34,7 @@ def test_plan_stats_notes_present():
 def test_task_recent_pointerized_and_task_get_full():
     t = flow.insert_task(brief="b", status="planning", dims={})
     big = "正文" * 20000  # 40KB 稿
-    _t("task_submit", {"task_id": t["id"], "deliverable_md": big})
+    _t("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": big})
     r = _t("task_recent", {"limit": 5})
     row = next(x for x in r["tasks"] if x["id"] == t["id"])
     assert "deliverable_md" not in row
@@ -69,7 +69,7 @@ def test_plan_revise_dep_hint_and_plan_set_unchanged():
 
 def test_task_evaluate_skipped_receipt():
     t = flow.insert_task(brief="b", status="planning", dims={})
-    _t("task_submit", {"task_id": t["id"], "deliverable_md": "稿"})
+    _t("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "稿"})
     t2 = flow.insert_task(brief="b", status="planning", dims={})
     r = _t("task_evaluate", {"task_ids": [t["id"], 99999999, t2["id"]]})
     assert r["task_count"] == 1

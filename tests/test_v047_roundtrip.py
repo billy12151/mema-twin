@@ -193,7 +193,9 @@ def test_step_update_batch_cross_task_rejected():
 # ---------- C. task_submit 附带 steps ----------
 
 def _submit(data):
+    # v0.8.1 沉淀门：非门专项用例默认走声明通道（专项用例在 test_v081）
     from mema_twin import task_actions
+    data = {"no_sediment": True, **data}
     return task_actions._action_task_submit(data)
 
 

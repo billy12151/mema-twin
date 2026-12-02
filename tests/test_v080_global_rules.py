@@ -659,7 +659,7 @@ def test_scope_global_with_task_id_no_inherit():
     t0 = _t("task_start", {"brief": "b", "work_type": "周报", "audience": "高层",
                            "purpose": "同步"})
     tid = t0["task_id"]
-    _t("task_submit", {"task_id": tid, "deliverable_md": "# 交付"})
+    _t("task_submit", {"no_sediment": True, "task_id": tid, "deliverable_md": "# 交付"})
     r = _t("write", {"content": "独有表述乙丙丁", "scope": "global",
                      "task_id": tid})
     assert r["ok"] and "dims_inherited" not in r

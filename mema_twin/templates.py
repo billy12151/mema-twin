@@ -252,7 +252,11 @@ _PLAYBOOK_RULES = (
     "同样标 `<!-- task: N -->`。",
     "与现行 active playbook 冲突的新经验以新经验为准；未复现的旧条目保留。",
     "按固定分区组织：工具面板 / 路径与顺序 / 失败规避 / owner 澄清记录"
-    "（open_questions 的高频问答沉淀）。",
+    "（open_questions 的高频问答沉淀）。分区标题固定为二级标题字面："
+    "## 工具面板 / ## 路径与顺序 / ## 失败规避 / ## owner 澄清记录"
+    "（tool_panel 提取依赖标题格式）。",
+    "『路径与顺序』『失败规避』条目以目的开头，行格式 - 为<目的>：<路径/规避>——"
+    "宿主按目的段判断条目与本任务是否重叠（v0.8.1 注入话术依赖此格式）。",
     "跨宿主路径要注明验证宿主（client）；宿主能力差异导致的成败不可归因于路径本身。",
     f"硬预算：正文 ≤{BUDGET_PB_CHARS} 字符或 ≤{BUDGET_PB_RULES} 条（顶层列表行）；"
     "超限必须合并或淘汰，淘汰须写明依据。简练优先，示例只留最有代表性的一个。",
@@ -288,6 +292,11 @@ def compile_playbook_material(key: str, active: dict | None,
             section: list[str] = [
                 f"### 任务 #{t['id']}：{_clip(t.get('brief') or '')}"
                 f"（outcome={outcome}）\n\n"]
+            if t.get("no_sediment"):
+                # v0.8.1 沉淀门：声明收口对夜编可见——否则声明任务与沉默任务
+                # 在素材包里不可分，「无新经验不提交」的判断缺一块输入
+                _reason = (t.get("no_sediment_reason") or "").strip() or "未附理由"
+                section.append(f"- （无沉淀声明：{_clip(_reason, 200)}）\n")
             for s in (t.get("steps") or []):
                 line = f"- #{s['seq']} {s['title']} [{s['status']}]"
                 if (s.get("reflection") or "").strip():

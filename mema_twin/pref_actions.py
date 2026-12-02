@@ -529,6 +529,23 @@ def _plan_stats(conn) -> dict:
     tool = q("SELECT COUNT(*) AS c,"
              " SUM(CASE WHEN outcome!='success' THEN 1 ELSE 0 END) AS f"
              " FROM twin_tool_usage").fetchone()
+    # 沉淀门看板（v0.8.1）：声明率与门失效不变量。silent 按部署水位过滤——
+    # 历史存量从未过门、绝大多数两源皆空，无水位则首晚起夜夜误报（方案 §2.7）
+    _since_row = conn.execute(
+        "SELECT value FROM twin_meta WHERE key='sediment_gate_since_id'").fetchone()
+    _since = int(_since_row["value"]) if _since_row else 0
+    sediment_declared = q("SELECT COUNT(*) AS c FROM twin_tasks"
+                          " WHERE status='submitted' AND no_sediment=1").fetchone()["c"]
+    sediment_declared_empty = q(
+        "SELECT COUNT(*) AS c FROM twin_tasks WHERE status='submitted'"
+        " AND no_sediment=1 AND (no_sediment_reason IS NULL"
+        " OR TRIM(no_sediment_reason)='')").fetchone()["c"]
+    sediment_silent = q(
+        "SELECT COUNT(*) AS c FROM twin_tasks t WHERE t.status='submitted' AND t.id > ?"
+        " AND NOT EXISTS(SELECT 1 FROM twin_plan_steps s WHERE s.task_id=t.id"
+        " AND s.reflection IS NOT NULL AND TRIM(s.reflection)!='')"
+        " AND NOT EXISTS(SELECT 1 FROM twin_tool_usage u WHERE u.task_id=t.id)"
+        " AND t.no_sediment=0", (_since,)).fetchone()["c"]
     playbooks: dict = {}
     for r in q(
             "SELECT key, version, last_used_client, last_used_at, content_md"
@@ -575,11 +592,21 @@ def _plan_stats(conn) -> dict:
         "tasks_unevaluated": unevaluated,
         "tool_usage_total": int(tool["c"] or 0),
         "tool_usage_fail": int(tool["f"] or 0),
+        "sediment_declared": int(sediment_declared),
+        "sediment_declared_empty": int(sediment_declared_empty),
+        "sediment_silent": int(sediment_silent),
         "playbooks": playbooks,
         # v0.7.6 WS5：比率字段一句话口径（清单 P2 防看板误读；字段名零改动）
         "notes": {
             "submitted_with_plan": "交付时建过计划的比例（分母=tasks_submitted），"
                                    "流程采纳观测非质量指标；历史 submitted 稀释读数，看增量",
+            "sediment_declared": "交付时走『无沉淀声明』通道的任务数（含防御性声明——"
+                                 "有沉淀也带的；看趋势与增量，不按绝对值定性）",
+            "sediment_declared_empty": "其中未带理由的空声明数（『声明为空标出』的落点；"
+                                       "连续跳过模式看它与 declared 的比率趋势）",
+            "sediment_silent": "部署水位（twin_meta.sediment_gate_since_id）之后交付且经验"
+                               "通道全沉默且未声明的任务数——不变量检查：应恒为 0，>0 即门"
+                               "失效信号（部署前历史任务不计）",
             "tool_usage_fail": "仅非常规路径（失败/重试/降级/首次成功）计数，非失败率；"
                                "分母口径见 tool_log help",
             "open_blocking_questions": "当前 open 且 blocking 的疑问数；不随任务交付"

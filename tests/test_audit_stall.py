@@ -381,7 +381,7 @@ def test_stall_and_audit_compose_on_submit_path(env, monkeypatch):
                  ("2020-01-01T00:00:00+00:00", ids[0]))
     conn.commit()
     conn.close()
-    r = server._twin_impl("task_submit", {"task_id": t["id"],
+    r = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"],
                                           "deliverable_md": "交付稿"})
     assert r["ok"] is False  # 收口门硬拦（步骤未闭环）
     assert r["error"] == "invalid_input"

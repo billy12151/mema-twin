@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.8.1] — 2026-12-02
+
+经验沉淀门 + playbook 遵照话术重写（owner 2026-12-02 需求与五条拍板；方案经 R1 三线独立评审 + R2 对抗终审「修后 GO」，mema #1788）。**宿主适配须知（Breaking）**：①`task_submit` 新增**沉淀门**——无带 task_id 的 tool_log 且无步骤反思且未声明时，收口被打回一次（`gate=sediment_gate`，reason 给全两条出路的最小形状，补一条 tool_log 或带声明重试即过；有任一记录则正常收口零感知）；②新增参数 `no_sediment`（严格布尔，字符串/数字硬拒）与 `no_sediment_reason`（可选 ≤200 字符）；③task_start 系新增 `tool_panel` 键与 playbook_note 话术重写（「advisory 不是命令」退役）。
+
+### Added
+
+- **沉淀门**：task_submit 前置校验（收口门扩展条款·交付完整性）——判据复用 playbook 溯源门两源口径（twin_plan_steps 非空 reflection ∪ twin_tool_usage 带 task_id 记录）；声明通道放行并留痕 `twin_tasks.no_sediment/no_sediment_reason` 两列（有沉淀时的防御性声明落 0，声明率口径纯化）；拒绝发生在收口 UPDATE 之前（任务行零漂移，重试一等路径）；免计划任务同受门管（tool_log 为唯一记录通路）。
+- **plan_stats 三键**：`sediment_declared`（声明数，含防御性）/ `sediment_declared_empty`（空声明数，『声明为空标出』落点）/ `sediment_silent`（部署水位 `twin_meta.sediment_gate_since_id` 后交付且经验通道全沉默且未声明的任务数——不变量检查应恒为 0，>0 即门失效）；notes 同步三句口径；夜编 spec status instruction 与 governance SKILL 收尾汇总增看板职责（声明率只出数不设线）。
+- **tool_panel**：task_start 系响应新增工具面板节摘要（playbook 唯一机器可解析分区，开局选通道锚定点；键缺席=该 playbook 无面板节，不是出错）。
+- **无 playbook 沉淀提示**：工种+global 均无 playbook 时 task_start 回 playbook_gap 提示（twin_meta 频控：同 client+code 首次全文、之后一行短句）；夜编素材包对声明收口任务渲染「（无沉淀声明：…）」行。
+
+### Changed
+
+- **playbook 注入话术重写**（owner 拍板「重叠部分必须严格遵照」）：三件套定版——重叠条目（对照目的段）的首选路径是默认执行路径；偏离仅限两情形（①目的段不匹配 ②环境事实冲突）且须 tool_log 留痕；按 playbook 执行失败不追责（先走条目内降级链，失效须 tool_log 注明失效条目）。旧版条目无「为<目的>：」前缀的以冒号前主题短语为目的段（过渡从宽）；同 client 轻注入分支加锚定句（1188 实锤：轻注入是开局偏离诱因）；编译规则钉分区二级标题字面 + 路径/失败规避条目目的段化（软约束，无格式硬门）。
+- task_start guidance 末句补沉淀门预防（首次建档即告知）；no_plan advisory 三分支跟状态走（声明已留痕 / tool_log 已过门，不再诱导交付后补记）；task_submit 成功 guidance 补声明留痕回执（仅 not no_plan 时）。
+- 素材包编译规则与两份 SKILL（mema-twin / mema-twin-governance）同步上述全部口径。
+
 ## [0.8.0] — 2026-11-29
 
 通用规则层（个人产出偏好）——owner 2026-11-29 提议并两轮定义、方案经 R1+R2 两轮六线评审（mema #1750），owner 终审 7 问决议落地。**宿主适配须知**：①task_start/task_resume/task_revise 新增顶层键 `global_rules_md`/`global_rules_note`/`global_rules_version`（个人偏好层恒注，缺省底色优先级最低——工种 persona/受众画像另有规定时以它们为准，不报冲突不确认；同会话重复注入传 `have_global_rules_version` 短路）；②本工种尚无 persona 时**不再注同域 donor 全文**（Q4：有证据→证据原文 persona_supplement+个人偏好层；零证据→fallback_pointer 指针不变）；③`write` 新增 `scope=global`（三维度全省，判据：换受众换工种仍成立）。

@@ -294,7 +294,7 @@ def test_plan_revise_cycle_check(env):
 
 def test_submit_gate_no_plan_unaffected(env):
     t = _mk_task()
-    r = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# 稿"})
+    r = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 稿"})
     assert r["ok"]
 
 
@@ -303,7 +303,7 @@ def test_submit_gate_blocks_open_steps(env):
     r = _plan(t["id"])
     ids = _step_ids(r)
     server._twin_impl("step_update", {"step_id": ids[1], "status": "in_progress"})
-    blocked = server._twin_impl("task_submit", {"task_id": t["id"],
+    blocked = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"],
                                                 "deliverable_md": "# 稿"})
     assert blocked["ok"] is False and "未闭环" in blocked["reason"]
     assert {s["id"] for s in blocked["open_steps"]} == {ids[1], ids[2], ids[3]}
@@ -312,7 +312,7 @@ def test_submit_gate_blocks_open_steps(env):
     server._twin_impl("step_update", {"step_id": ids[2], "status": "skipped",
                                       "reason": "砍掉"})
     server._twin_impl("step_update", {"step_id": ids[3], "status": "done"})
-    ok = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# 稿"})
+    ok = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 稿"})
     assert ok["ok"]
     assert flow.get_task(t["id"])["outcome"] == "success"
 
@@ -324,7 +324,7 @@ def test_submit_blocking_question_warns_not_blocks(env):
     server._twin_impl("step_update", {"step_id": ids[1], "status": "done"})
     server._twin_impl("step_update", {"step_id": ids[2], "status": "done"})
     server._twin_impl("step_update", {"step_id": ids[3], "status": "done"})
-    ok = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# 稿"})
+    ok = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 稿"})
     assert ok["ok"]
     assert any("blocking" in w for w in ok.get("warnings", []))
 
@@ -358,7 +358,7 @@ def test_step_update_on_submitted_task_rejected(env):
     server._twin_impl("step_update", {"step_id": ids[1], "status": "done"})
     server._twin_impl("step_update", {"step_id": ids[2], "status": "done"})
     server._twin_impl("step_update", {"step_id": ids[3], "status": "done"})
-    server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# 稿"})
+    server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 稿"})
     out = server._twin_impl("step_update", {"step_id": ids[1], "status": "pending",
                                             "reason": "reopen"})
     assert out["ok"] is False and "planning" in out["reason"]
@@ -405,7 +405,7 @@ def test_revise_copies_plan(env):
     r = _plan(t["id"])
     for sid in _step_ids(r).values():
         server._twin_impl("step_update", {"step_id": sid, "status": "done"})
-    sub = server._twin_impl("task_submit", {"task_id": t["id"], "deliverable_md": "# 稿"})
+    sub = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"], "deliverable_md": "# 稿"})
     assert sub["ok"]
     out = server._twin_impl("task_revise", {"task_id": t["id"], "revision_reason": "返工"})
     assert out["ok"] and out.get("plan_copied", {}).get("steps", 0) == 0  # 全闭环无可拷
@@ -626,7 +626,7 @@ def test_submit_gate_atomic_recheck(env, monkeypatch):
                                        "steps": [{"title": "s1"}, {"title": "s2"}]})
 
     monkeypatch.setattr(flow, "update_deliverable", sneak)
-    blocked = server._twin_impl("task_submit", {"task_id": t["id"],
+    blocked = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"],
                                                 "deliverable_md": "# d"})
     assert blocked["ok"] is False and "未闭环" in blocked["reason"]
     assert flow.get_task(t["id"])["status"] == "planning"  # 未被打入 submitted
@@ -659,7 +659,7 @@ def test_task_close_atomic_on_race(env):
 
 def test_submit_no_plan_warns(env):
     t = _mk_task()
-    r = server._twin_impl("task_submit", {"task_id": t["id"],
+    r = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"],
                                           "deliverable_md": "# d"})
     assert r["ok"] is True  # advisory 不拦
     warn = [w for w in r.get("warnings", []) if "经验沉淀" in w]
@@ -671,7 +671,7 @@ def test_submit_with_plan_no_adoption_warning(env):
     r = _plan(t["id"])
     for sid in _step_ids(r).values():
         server._twin_impl("step_update", {"step_id": sid, "status": "done"})
-    out = server._twin_impl("task_submit", {"task_id": t["id"],
+    out = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"],
                                             "deliverable_md": "# d"})
     assert out["ok"] is True
     assert not [w for w in out.get("warnings", []) if "经验沉淀" in w]
@@ -683,10 +683,10 @@ def test_status_plan_stats_adoption(env):
     r = _plan(t1["id"])
     for sid in _step_ids(r).values():
         server._twin_impl("step_update", {"step_id": sid, "status": "done"})
-    assert server._twin_impl("task_submit", {"task_id": t1["id"],
+    assert server._twin_impl("task_submit", {"no_sediment": True, "task_id": t1["id"],
                                              "deliverable_md": "# a"})["ok"]
     t2 = _mk_task()
-    assert server._twin_impl("task_submit", {"task_id": t2["id"],
+    assert server._twin_impl("task_submit", {"no_sediment": True, "task_id": t2["id"],
                                              "deliverable_md": "# b"})["ok"]
     stats = server._twin_impl("status", {})["plan_stats"]
     assert stats["tasks_submitted"] == 2
@@ -705,7 +705,7 @@ def test_replanned_task_counts_as_planned(env):
     assert r2["ok"] and r2["replanned"]
     server._twin_impl("step_update",
                       {"step_id": _step_ids(r2)[1], "status": "done"})
-    out = server._twin_impl("task_submit", {"task_id": t["id"],
+    out = server._twin_impl("task_submit", {"no_sediment": True, "task_id": t["id"],
                                             "deliverable_md": "# d"})
     assert out["ok"] and not [w for w in out.get("warnings", []) if "经验沉淀" in w]
     stats = server._twin_impl("status", {})["plan_stats"]

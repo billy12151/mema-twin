@@ -151,7 +151,7 @@ def test_t3e_revise_path_pointer():
     # revise 通道同函数：0 证据工种返工同样只回指针
     _mk_persona("work_report", 1)
     parent = _mk_task("test_report")
-    server._twin_impl("task_submit", {"task_id": parent["id"],
+    server._twin_impl("task_submit", {"no_sediment": True, "task_id": parent["id"],
                                       "deliverable_md": "# 报告\n"})
     r = server._twin_impl("task_revise", {"task_id": parent["id"],
                                           "revision_reason": "返工"})

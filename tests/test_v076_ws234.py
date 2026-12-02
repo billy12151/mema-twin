@@ -38,7 +38,7 @@ def _submitted_task(deliverable="父稿正文"):
     t = _t("task_start", {"brief": "b", "work_type": "周报", "audience": "高层",
                           "purpose": "同步"})
     tid = t["task_id"]
-    _t("task_submit", {"task_id": tid, "deliverable_md": deliverable})
+    _t("task_submit", {"no_sediment": True, "task_id": tid, "deliverable_md": deliverable})
     return tid
 
 

@@ -523,6 +523,25 @@ def _action_playbook_rollback(data: dict) -> dict:
 
 # ---- 注入面（task_start / task_resume 调用；v3.3 ⑤ 连续性分级）----
 
+def _extract_panel(content_md: str) -> str | None:
+    """取「工具面板」节文本（playbook 唯一机器可解析分区，开局选通道锚定点）。
+    无该节返回 None；节文本截 2000 字符（playbook 正文帽 6000，节内超长只可能
+    是格式异常，截断+标注即可）。标题匹配放宽到 2-3 级、允许标题行带尾注
+    （夜编写出「### 工具面板」或「## 工具面板（注）」时不能静默 miss）；
+    正则里 [^\\n]* 锁标题行、(?s:...) 把 s 标志收进捕获组——全局 (?ms) 会让
+    贪婪回溯吞到文末（R2 终审实测教训）。"""
+    m = re.search(r"(?m)^#{2,3}[ \t]*工具面板[^\n]*\n((?s:.*?))(?=^#{1,3}[ \t]*\S|\Z)",
+                  content_md or "")
+    if not m:
+        return None
+    text = m.group(1).strip()
+    if not text:
+        return None
+    if len(text) > 2000:
+        text = text[:2000] + "…（截断，全文见 playbook_md）"
+    return text
+
+
 def _tool_available(panel_name: str, host_tools: list) -> bool:
     """v0.6.4 tool_gap 归一：面板条目名与宿主工具名的形态差不再算缺口。
     两条规则：① `twin.` 前缀（或裸 twin）条目 = 本 twin 服务自身 action，
@@ -549,14 +568,28 @@ def _tool_available(panel_name: str, host_tools: list) -> bool:
 def inject_playbook(conn, out: dict, code: str | None, data: dict) -> None:
     """两级回退取 active playbook（本类型 → global），按 last_used_client 连续性
     分级注入；换 client 时响应要求 available_tools 自报（下一次 task_start 生效）。
-    本函数就地改写 out；无 playbook 时不做任何事。"""
+    本函数就地改写 out；无 playbook（工种+global 均无）时回 playbook_gap 沉淀
+    提示（同 client+code 频控：首次全文，之后一行短句）。"""
     if not code:
         return
     pb_type = get_active_playbook(conn, code)
     pb = pb_type or get_active_playbook(conn, "global")
-    if pb is None or not (pb.get("content_md") or "").strip():
-        return
     client = identity.effective_client(data)
+    if pb is None or not (pb.get("content_md") or "").strip():
+        # v0.8.1 沉淀提示（频控：~45% 任务命中、每 task_start 重复全文必脱敏）——
+        # twin_meta 持久键 playbook_gap_noted:{client}:{code}，同 client+code
+        # 首次全文、之后一行短句；不走 suppress_static_note（其键无 code 维度
+        # 且状态是进程内存，重启清零）
+        short = f"本工种（{code}）尚无 playbook——路径踩坑记得 tool_log(task_id) 留痕。"
+        full_text = (f"本工种（{code}）尚无 playbook（global 亦无）——该类型执行经验"
+                     "目前是空白。本轮的路径与踩坑请务必 tool_log(task_id) 留痕"
+                     "（步骤反思同理），夜间评估会以此为本工种长出首版 playbook。")
+        noted_key = f"playbook_gap_noted:{client or ''}:{code}"
+        noted = flow.get_meta(noted_key)
+        if not noted:
+            flow.set_meta(noted_key, db.now_iso())
+        out["playbook_note"] = short if noted else full_text
+        return
     same_client = bool(client) and pb.get("last_used_client") == client
     # v0.7.3：本次是否已传 available_tools——传了就不在 note 里劝「下次传」，
     # 改为在 gap 计算后追加比对回执（缺口见 tool_gap / 无缺口）
@@ -568,13 +601,25 @@ def inject_playbook(conn, out: dict, code: str | None, data: dict) -> None:
     # v0.7.6 6g/N18：global 回退时如实称谓——通用经验不得误标为本类型已验证
     # 路径（工具面板逐条核对的要求也随之被误解）；payload 附 playbook_key
     out["playbook_key"] = code if pb_type else "global"
+    # v0.8.1 话术重写（owner 拍板：「重叠部分必须严格遵照」，advisory 无限豁免
+    # 退役——「advisory 不是命令」给了 Agent 无限偏离许可，1188 实锤开局撞明文
+    # 约束）。三件套：默认义务/偏离仅限两情形/失败不追责；判定单位是条目
+    # （对照目的段与任务目标的重叠），不是整个 playbook。旧版条目无「为<目的>：」
+    # 前缀的以冒号前主题短语为目的段（过渡从宽判据，夜编逐轮归一后仍无害）。
+    # _CORE 单独成处：偏离情形若需扩展（如加「用户当次明确指示」情形）改这一处。
+    _CORE = ("它不是建议合集：与你的任务目标重叠的条目（对照条目开头的目的段判断；"
+             "旧版条目无「为<目的>：」前缀的，以条目开头冒号前的主题短语为其目的段），"
+             "其首选路径就是你的默认执行路径，必须按它执行。偏离仅限两种情形："
+             "① 条目目的段与本任务目标不匹配（如条目为带样式场景所写，本任务无此要求）；"
+             "② 条目与当前环境事实冲突（工具不在场、接口报错、权限不通）。偏离时须 "
+             "tool_log(task_id, note) 记一条原因。按 playbook 执行失败不追责：先走条目"
+             "内的降级链，降级也失败则 tool_log 记录该条目失效（note 注明失效条目），"
+             "再按实际环境走。")
     if pb_type:
-        note = (f"以下为该工作类型的 playbook v{v}（执行经验，advisory 不是命令）："
-                "与你的实际工具环境冲突时按实际环境执行，并把降级/偏差用 tool_log 记录。")
+        note = f"以下为该工作类型的 playbook v{v}。" + _CORE
     else:
-        note = (f"以下为 global 通用 playbook v{v}（{code} 暂无专属 playbook；"
-                "通用执行经验，未必贴合本类型，advisory 不是命令）：与你的实际工具"
-                "环境冲突时按实际环境执行，并把降级/偏差用 tool_log 记录。")
+        note = (f"以下为 global 通用 playbook v{v}（{code} 暂无专属 playbook）。"
+                "通用经验未必贴合本类型，重叠判定从严。" + _CORE)
     if pb.get("last_used_client") is None:
         # 从未使用（含首版）：不能宣称「最近由其他宿主使用」——说事实（对抗评审轮2 P3-14）；
         # 同样按保守面要求 available_tools 自报（视为未验证路径）
@@ -587,13 +632,21 @@ def inject_playbook(conn, out: dict, code: str | None, data: dict) -> None:
             # 已传的比对状态见下方 available_tools_checked
             out["available_tools_required"] = True
     elif same_client:
-        note += "本宿主近期验证过此路径，可直接参考。"
+        # v0.8.1：轻注入不等于没注入——1188 实锤本分支是开局偏离诱因（同宿主
+        # 自己沉淀的约束拿到最轻提示，开局选通道时注意力最低）
+        note += ("本宿主近期验证过此路径——工具面板条目（含首选/降级）是本宿主自己"
+                 "踩坑沉淀的约束，开局选通道前先对照。")
     else:
         note += ("注意：此 playbook 最近由其他宿主使用，工具可用性可能不同——开工前"
                  "逐条核对工具面板中的工具是否可用；缺失的走条目内的降级链，并把缺口"
                  " tool_log 记录。" + advise_at)
         if not has_at:
             out["available_tools_required"] = True
+    # v0.8.1：工具面板节摘要（唯一机器可解析分区，开局选通道锚定点）——
+    # 先于 playbook_md 赋值，响应开头即锚定
+    panel = _extract_panel(pb["content_md"])
+    if panel:
+        out["tool_panel"] = panel
     out["playbook_md"] = pb["content_md"]
     out["playbook_note"] = note
     available = data.get("available_tools")
