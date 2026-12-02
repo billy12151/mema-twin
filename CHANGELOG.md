@@ -19,6 +19,8 @@
 
 785 测试绿（752 基线 + 33 新增；49 个既有用例补声明通道，测试意图未动）。
 
+发版与回滚注记：升级后**重启 twin 服务进程**（HTTP/systemd 长驻形态不重启则门空转，重上线首晚 sediment_silent 会如实报警）；回滚到旧版期间的收口行（无门、no_sediment=0、id>水位）在重升级后会计入 sediment_silent 的 >0 报警——先核对是否回滚窗口期写入，水位（twin_meta.sediment_gate_since_id）可按需手工前推。
+
 ## [0.8.0] — 2026-11-29
 
 通用规则层（个人产出偏好）——owner 2026-11-29 提议并两轮定义、方案经 R1+R2 两轮六线评审（mema #1750），owner 终审 7 问决议落地。**宿主适配须知**：①task_start/task_resume/task_revise 新增顶层键 `global_rules_md`/`global_rules_note`/`global_rules_version`（个人偏好层恒注，缺省底色优先级最低——工种 persona/受众画像另有规定时以它们为准，不报冲突不确认；同会话重复注入传 `have_global_rules_version` 短路）；②本工种尚无 persona 时**不再注同域 donor 全文**（Q4：有证据→证据原文 persona_supplement+个人偏好层；零证据→fallback_pointer 指针不变）；③`write` 新增 `scope=global`（三维度全省，判据：换受众换工种仍成立）。

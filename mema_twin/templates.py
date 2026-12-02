@@ -294,8 +294,12 @@ def compile_playbook_material(key: str, active: dict | None,
                 f"（outcome={outcome}）\n\n"]
             if t.get("no_sediment"):
                 # v0.8.1 沉淀门：声明收口对夜编可见——否则声明任务与沉默任务
-                # 在素材包里不可分，「无新经验不提交」的判断缺一块输入
-                _reason = (t.get("no_sediment_reason") or "").strip() or "未附理由"
+                # 在素材包里不可分，「无新经验不提交」的判断缺一块输入。
+                # note 契约是「各一行」——压平换行（reason 含 \n 会把后续内容
+                # 渲染成列表项外续行，可注入伪条目；同 task_actions 治理
+                # label 的 sanitize 先例），再截断
+                _reason = " ".join(((t.get("no_sediment_reason") or "").strip()
+                                    or "未附理由").split())
                 section.append(f"- （无沉淀声明：{_clip(_reason, 200)}）\n")
             for s in (t.get("steps") or []):
                 line = f"- #{s['seq']} {s['title']} [{s['status']}]"

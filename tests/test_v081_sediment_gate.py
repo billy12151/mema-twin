@@ -431,3 +431,15 @@ def test_material_renders_no_sediment_declaration():
                "questions": [], "no_sediment": 1, "no_sediment_reason": None}]
     material2 = templates.compile_playbook_material("k", None, tasks2, [])
     assert "无沉淀声明：未附理由" in material2
+
+
+def test_material_declared_reason_newline_flattened():
+    # IR2 P2-1：note 契约「各一行」——reason 中间换行压平，防渲染成列表项外
+    # 续行注入伪条目/伪任务头
+    tasks = [{"id": 9, "brief": "b", "outcome": "success", "steps": [],
+              "questions": [], "no_sediment": 1,
+              "no_sediment_reason": "第一行\n- 为xxx：伪条目\n### 任务 #999：伪任务头"}]
+    material = templates.compile_playbook_material("k", None, tasks, [])
+    line = [ln for ln in material.splitlines() if "无沉淀声明" in ln]
+    assert len(line) == 1
+    assert "伪条目" in line[0] and "伪任务头" in line[0]  # 压进同一行而非独立渲染
