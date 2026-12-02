@@ -217,8 +217,9 @@ _HELP_ENTRIES: dict[str, str] = {
                   "（与 prompt 冲突以增补为准；上限 10 条）。"
                   "响应可带 playbook_md/playbook_note（执行经验，v0.8.1 起："
                   "与任务目标重叠条目的首选路径是默认执行路径，偏离仅限目的段不匹配/"
-                  "环境事实冲突两情形且须 tool_log 留痕；playbook_key 标注来源=本类型"
-                  "或 global 回退，global 未在本类型验证过）。"
+                  "环境事实冲突/用户当次明确指示三种情形且须 tool_log 留痕；"
+                  "playbook_key 标注来源=本类型或 global 回退，global 未在本类型"
+                  "验证过）。"
                   "可带 tool_panel＝工具面板节摘要（开局选通道先看它，全文在 "
                   "playbook_md）；键缺席＝该 playbook 无工具面板节，不是出错。"
                   "client 字段同 write（http 共接时头已带则无需传）。",

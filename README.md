@@ -121,7 +121,7 @@ for fallback and human review).
   （last_used_client）重复使用只轻注入全文+近期验证提示，换宿主重注入并要求
   `available_tools`（下次 task_start 传，服务端逐条比对工具面板回 `tool_gap`）；
   playbook 话术 v0.8.1 定版：与任务目标重叠条目（对照目的段）的首选路径是默认
-  执行路径，偏离仅限两情形（目的段不匹配 / 环境事实冲突）且须 tool_log 留痕，
+  执行路径，偏离仅限三情形（目的段不匹配 / 环境事实冲突 / 用户当次明确指示——按指示走）且须 tool_log 留痕，
   按 playbook 执行失败不追责（先走条目内降级链）。`playbook_rollback` 同
   persona rollback 语义。
 - **升级提示（v0.4）**：daemon 线程每 24h 拉 GitHub（raw + API 双通道）比对 pyproject

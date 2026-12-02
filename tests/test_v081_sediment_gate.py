@@ -318,7 +318,8 @@ def test_t20_playbook_note_three_part_replaces_advisory():
     playbook_actions.inject_playbook(conn, out, "k1", {})
     conn.close()
     note = out["playbook_note"]
-    for kw in ("重叠", "默认执行路径", "降级链", "tool_log", "偏离仅限两种情形"):
+    for kw in ("重叠", "默认执行路径", "降级链", "tool_log", "偏离仅限三种情形",
+               "当次明确指示", "按指示走"):  # v0.8.2 第三情形（owner 拍板）
         assert kw in note, kw
     assert "advisory 不是命令" not in note
     assert out["playbook_key"] == "k1"

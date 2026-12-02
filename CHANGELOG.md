@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.2] — 2026-12-02
+
+playbook 遵照话术补第三偏离情形（owner 2026-12-02 拍板「加」——0.8.1 上线当日 R2 终审指出的缺口获得确认）。
+
+### Changed
+
+- 注入话术偏离情形两→三：新增「③ owner/用户当次明确指示与条目冲突——按指示走（用户当次意图优先于沉淀的历史经验）」，三情形偏离均须 tool_log(task_id, note) 记原因。_CORE 常量单独成处（playbook_actions.py），情形再扩展只改一处。help/SKILL/README 三处同文同步。
+
 ## [0.8.1] — 2026-12-02
 
 经验沉淀门 + playbook 遵照话术重写（owner 2026-12-02 需求与五条拍板；方案经 R1 三线独立评审 + R2 对抗终审「修后 GO」，mema #1788）。**宿主适配须知（Breaking）**：①`task_submit` 新增**沉淀门**——无带 task_id 的 tool_log 且无步骤反思且未声明时，收口被打回一次（`gate=sediment_gate`，reason 给全两条出路的最小形状，补一条 tool_log 或带声明重试即过；有任一记录则正常收口零感知）；②新增参数 `no_sediment`（严格布尔，字符串/数字硬拒）与 `no_sediment_reason`（可选 ≤200 字符）；③task_start 系新增 `tool_panel` 键与 playbook_note 话术重写（「advisory 不是命令」退役）。

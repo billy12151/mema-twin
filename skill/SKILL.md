@@ -5,7 +5,7 @@ description: 个人分身：工作类偏好沉淀与 persona prompt 编译，经
 
 # mema-twin 使用引导
 
-> 对齐服务端 **v0.8.1**。动作全集、入参与基础语义以 `twin(action="help")` 为准——**调用动作前先查一次 help**；v0.6 起可单查省上下文：`twin(action="help", data={"topic":"<动作名>"})`（全量模式不变，会话内查一次即可）。本文件不复述入参。下文只写三样：何时用哪个动作的路由、执行门、help 未覆盖或与实测不符的口径。
+> 对齐服务端 **v0.8.2**。动作全集、入参与基础语义以 `twin(action="help")` 为准——**调用动作前先查一次 help**；v0.6 起可单查省上下文：`twin(action="help", data={"topic":"<动作名>"})`（全量模式不变，会话内查一次即可）。本文件不复述入参。下文只写三样：何时用哪个动作的路由、执行门、help 未覆盖或与实测不符的口径。
 > **夜间治理/编译会话不需要本 skill**：twin_nightly_compile 两支线与 compile/submit 编译口径在 `mema-twin-governance` skill（唯一真源），本文件只留指向它的路由。
 >
 > **v0.6 增量**：① `data` 顶层未知键会被硬拒（附 `allowed`/`did_you_mean`——拼写错键看报错即自纠）；② 新动作 `evidence`：void 前定位 memory_id 用（只读，不回正文）；③ resolve 支持 `tickets` 批量裁定（多维未命中一次裁完）；④ plan_set 可传 `start_first=true` 省一次首步打卡；⑤ compile 响应带 `source_ids_suggested`，submit 直接复制。
@@ -53,7 +53,7 @@ description: 个人分身：工作类偏好沉淀与 persona prompt 编译，经
 - 开始一件工作类产出任务（先于 plan、先于动手）→ `twin(action="task_start")`：建档并注入该工作性质的分身 prompt，严格按其中的偏好/结构/前置清单执行——例外：`global_rules_md`（个人偏好层）是缺省底色，与本工种 persona、`audience_profile_md` 或你当场的指示对同一点另有规定时以后者为准，不报冲突、不确认；材料不齐全按前置清单向用户确认或要求补齐；进行中任务自动让位
   - 带 audience 时另注该受众画像（audience_profile_md，通用口径参考，格式结构以本类型为准）
   - 响应 `persona_supplement`：该 work_type **尚未编译**的偏好增补（上限 10 条），与 persona prompt 冲突时**以增补为准**（增补比已落版 prompt 新）
-  - 响应 `playbook_md`（active playbook 注入，work_type → global 两级回退）：执行经验，v0.8.1 起话术定版——**与你的任务目标重叠的条目（对照条目开头的目的段判断），其首选路径就是默认执行路径，必须按它执行**；偏离仅限两情形（① 条目目的段与本任务目标不匹配 ② 与当前环境事实冲突），偏离须 tool_log(task_id, note) 记原因；按 playbook 执行失败不追责：先走条目内降级链，降级也失败 tool_log 记失效条目后按实际环境走。`tool_panel`＝工具面板节摘要（开局选通道先看它，全文在 playbook_md）；**键缺席＝该 playbook 无工具面板节，不是出错**。**连续性分级**：同宿主轻注入（全文 + 近期验证提示），换宿主重注入（+ 降级链提示，仅未传 tools 时附 `available_tools_required`）。工具面板比对结果看 note 末尾 + 字段（0.7.5 起三态）：传了 `available_tools` 且面板比对执行后 → 回执「已按本宿主工具面板比对」+ `available_tools_checked=true`，有缺口见 `tool_gap`（修缺口走条目内降级链 + tool_log；无缺口=面板均已在场，无需再传）；没传 → `available_tools_required=true`（字面义：本次确实没传）+ note 末尾劝传，下次 task_start 补传即可；两键皆无 = 面板比对未执行（playbook 无工具面板条目）或无 playbook 注入
+  - 响应 `playbook_md`（active playbook 注入，work_type → global 两级回退）：执行经验，v0.8.1 起话术定版——**与你的任务目标重叠的条目（对照条目开头的目的段判断），其首选路径就是默认执行路径，必须按它执行**；偏离仅限三情形（① 条目目的段与本任务目标不匹配 ② 与当前环境事实冲突 ③ owner/用户当次明确指示与条目冲突——按指示走，用户当次意图优先于沉淀经验），偏离须 tool_log(task_id, note) 记原因；按 playbook 执行失败不追责：先走条目内降级链，降级也失败 tool_log 记失效条目后按实际环境走。`tool_panel`＝工具面板节摘要（开局选通道先看它，全文在 playbook_md）；**键缺席＝该 playbook 无工具面板节，不是出错**。**连续性分级**：同宿主轻注入（全文 + 近期验证提示），换宿主重注入（+ 降级链提示，仅未传 tools 时附 `available_tools_required`）。工具面板比对结果看 note 末尾 + 字段（0.7.5 起三态）：传了 `available_tools` 且面板比对执行后 → 回执「已按本宿主工具面板比对」+ `available_tools_checked=true`，有缺口见 `tool_gap`（修缺口走条目内降级链 + tool_log；无缺口=面板均已在场，无需再传）；没传 → `available_tools_required=true`（字面义：本次确实没传）+ note 末尾劝传，下次 task_start 补传即可；两键皆无 = 面板比对未执行（playbook 无工具面板条目）或无 playbook 注入
 - 本工种尚无专属 persona 时（v0.8.0 Q4 起）**不再注同域 donor 全文**：有在世证据 → 证据原文 `persona_supplement` + 个人偏好层（格式缺省由它承担）；零证据新工种 → 只回 `fallback_pointer` 指针 + `fallback_persona_note`（含 donor 与 get 指路、格式缺省先按个人偏好层、**首单结构骨架引导**：先出骨架请用户确认再展开，别按臆测模板整篇写完）——拿到指针就按 note 的 get 路径自取参考或按骨架引导做，别把字段缺席当故障
 - 建档后走计划流（详见「执行流」）：`plan_set` 建步骤 → `step_update` 打卡 → 计划有变 `plan_revise`；会话级 todo 用 `twin(action="todo")` 读写
 - 走了非常规工具路径（失败/重试/降级、首次打通的新路子）→ `twin(action="tool_log")`（口径见「执行流」）
