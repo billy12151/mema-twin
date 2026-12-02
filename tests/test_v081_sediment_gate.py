@@ -443,3 +443,12 @@ def test_material_declared_reason_newline_flattened():
     line = [ln for ln in material.splitlines() if "无沉淀声明" in ln]
     assert len(line) == 1
     assert "伪条目" in line[0] and "伪任务头" in line[0]  # 压进同一行而非独立渲染
+
+
+def test_version_attr_matches_pyproject():
+    # IR2 邻检漏网：__init__.__version__ 硬编码曾滞留 0.8.0（v0.4.2 drift 教训
+    # 的残留面）——钉死两处一致，漏 bump 当场红
+    import tomllib
+    from mema_twin import __version__
+    pyproject = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    assert __version__ == pyproject["project"]["version"]
