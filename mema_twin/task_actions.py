@@ -14,6 +14,16 @@ import sqlite3
 from . import db, exec_actions, flow, identity, normalize, store, taxonomy, templates
 from .compile_actions import _read_evidence_rows
 
+#: v0.8.3 task_start 常驻键 project_context_check 的正文：开工取项目内容时
+#: 顺带查该项目规矩（gateway 统一路由方案 §10）。恒注——不进
+#: suppress_static_note 通道（guidance 同 client 只在首次返回，常驻提醒不能
+#: 跟着被省略）。
+_PROJECT_CONTEXT_CHECK = (
+    "任务属于某个项目时，取项目内容时顺带查一下该项目的做事规矩："
+    "memory.find(workspace=项目桶, tags_filter 含 project_rule)。"
+    "结果为空就表示该项目还没有规矩，照常开工。"
+)
+
 
 def _task_persona(conn, code: str | None) -> dict | None:
     if not code:
@@ -716,6 +726,9 @@ def _action_task_start(data: dict) -> dict:
         channel="task_start")
     if _guidance is not None:
         out["guidance"] = _guidance
+    # v0.8.3 常驻键：每次 task_start 都带，不随 guidance 同 client 省略——
+    # 开工取项目内容时顺带查该项目规矩；直连与经网关的会话同样生效。
+    out["project_context_check"] = _PROJECT_CONTEXT_CHECK
     # 受众画像注入：与 persona/增补独立，任何分支都随响应进场（audience 未归一则空）
     aud_dim = dims.get("audience") or {}
     aud_code = aud_dim.get("code") if aud_dim.get("ok") else None

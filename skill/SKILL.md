@@ -5,7 +5,7 @@ description: 个人分身：工作类偏好沉淀与 persona prompt 编译，经
 
 # mema-twin 使用引导
 
-> 对齐服务端 **v0.8.2**。动作全集、入参与基础语义以 `twin(action="help")` 为准——**调用动作前先查一次 help**；v0.6 起可单查省上下文：`twin(action="help", data={"topic":"<动作名>"})`（全量模式不变，会话内查一次即可）。本文件不复述入参。下文只写三样：何时用哪个动作的路由、执行门、help 未覆盖或与实测不符的口径。
+> 对齐服务端 **v0.8.3**。动作全集、入参与基础语义以 `twin(action="help")` 为准——**调用动作前先查一次 help**；v0.6 起可单查省上下文：`twin(action="help", data={"topic":"<动作名>"})`（全量模式不变，会话内查一次即可）。本文件不复述入参。下文只写三样：何时用哪个动作的路由、执行门、help 未覆盖或与实测不符的口径。
 > **夜间治理/编译会话不需要本 skill**：twin_nightly_compile 两支线与 compile/submit 编译口径在 `mema-twin-governance` skill（唯一真源），本文件只留指向它的路由。
 >
 > **v0.6 增量**：① `data` 顶层未知键会被硬拒（附 `allowed`/`did_you_mean`——拼写错键看报错即自纠）；② 新动作 `evidence`：void 前定位 memory_id 用（只读，不回正文）；③ resolve 支持 `tickets` 批量裁定（多维未命中一次裁完）；④ plan_set 可传 `start_first=true` 省一次首步打卡；⑤ compile 响应带 `source_ids_suggested`，submit 直接复制。
@@ -26,6 +26,7 @@ description: 个人分身：工作类偏好沉淀与 persona prompt 编译，经
    - 外部 → 官网 / 检索，走双源规则
 
 硬规则（两条，无例外）：**产地答不出 = 这句话不准写**（说不出事实从哪来，等于没查证）；**没找到 ≠ 不存在**（检索无果一律升格问 owner、走 open_questions，禁止把检索失败当结论）。自查口诀：开口前问自己——这个结论依赖哪几个事实？每个从哪来？
+> 已决例外（v0.8.3，owner 2026-12-03 拍板）：开工取项目规矩查空（桶解析到正确项目、带 `project_rule` 标签、结果为空）＝该项目还没有规矩，直接继续开工，不升格问 owner——见「何时用」`project_context_check` 条。
 
 > 本协议是用户级 MEMORY.md「硬规则：查证协议」的操作手册：判"要不要查"归本地硬规则，本文件管"怎么查"。
 
@@ -63,6 +64,7 @@ description: 个人分身：工作类偏好沉淀与 persona prompt 编译，经
 - 中断/隔日继续 → `twin(action="task_resume")`（仅进行中 planning，自动恢复 todos 并再注入分身，同样带 persona_supplement 与 fallback——两档口径同上文 fallback 条）；不再做的进行中任务用 `twin(action="task_close")` 显式关闭（**关闭前先经用户确认**，不要自行清理）；失败必须显式标 `outcome=failed`（缺省 superseded），否则结果列与未完成任务无法区分
 - **同会话重复注入省 token**：同一会话再次 task_start/task_resume/task_revise 同 work_type，且上文注入返回的 persona_version 仍在场（未被上下文压缩）→ 传 `have_persona_version=<上文版本号>`，版本未变则不再重复注入全文；上文不可见就**不要传**（服务端会照常全文注入，宁可重复不可缺席）——**尤其 revise：跨会话返工是常态，别从任务行抄 persona_version 当 have 申报**（会短路掉全文注入，分身缺席）
 - **同会话第二次建档起 task_start 不回 `guidance`（v0.6.7 起）**：这是**省略不是出错**——task_id、persona 注入、persona_supplement、playbook 等其余字段照常返回，不要重试、不要当接口异常排查；首次建档仍带 guidance。
+- **开工取项目规矩（v0.8.3）**：task_start 响应恒带 `project_context_check`（每次都在，不随 guidance 同 client 省略）——任务属于某个项目时，取项目内容时顺带查一下该项目的做事规矩：`memory.find(workspace=项目桶, tags_filter=["project_rule"])`；结果为空就表示该项目还没有规矩，直接继续（不重试、不升格问 owner），照常开工
 - **受众画像同款短路（v0.6.8）**：响应带 `audience_profile_md` 时记下 `audience_profile_code` 与 `audience_profile_version`；同会话后续 task_start/task_resume/task_revise 涉及同受众时传 `have_audience_versions={"<受众裸码>": <版本>}`（aud-<合法裸码> 自动归一；中文名/别名不用于申报），版本未变则画像全文不再重复注入；上文不可见就不要传（宁重复不缺席）；键不合法不影响任务——`have_audience_versions_unknown` 警告的 ignored/total 每次都在，合法码清单仅本宿主首次警告全量附上、之后为一句话指针（实时清单可 `twin(action="taxonomy", kind="audience")` 随时重取；权威裸码以响应回显 `audience_profile_code` 为准）
 - write 响应提示"有偏好未编译" → **不要**立即 compile，也不要每写一条就播报：任务收尾（或用户问起）时非阻塞汇总一句（如"分身积累了 N 条新偏好，要不要现在整理？"）；是否整理由用户拍板，或交给夜间编译定时任务统一处理
 - v0.5.0 起 twin 不再产生 `mema_notices`（语义冲突检测随拆分退役，重复防线=写时词法去重 `duplicate=true`）——响应里见到该键属旧版残留，忽略

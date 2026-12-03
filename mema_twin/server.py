@@ -222,6 +222,11 @@ _HELP_ENTRIES: dict[str, str] = {
                   "验证过）。"
                   "可带 tool_panel＝工具面板节摘要（开局选通道先看它，全文在 "
                   "playbook_md）；键缺席＝该 playbook 无工具面板节，不是出错。"
+                  "响应恒带 project_context_check（v0.8.3）：任务属于某个项目时，"
+                  "取项目内容时顺带查一下该项目的做事规矩 memory.find("
+                  "workspace=项目桶, tags_filter 含 project_rule)——结果为空="
+                  "该项目还没有规矩，照常开工；每次返回，不随 guidance 同 "
+                  "client 省略。"
                   "client 字段同 write（http 共接时头已带则无需传）。",
     "task_submit": "提交交付稿并收口（submit 即终点，v0.3.8 无评审环）：落盘"
                    "deliverables/task-N.md 审计文件。必填 task_id/deliverable_md；"

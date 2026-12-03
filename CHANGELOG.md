@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.3] — 2026-12-03
+
+task_start 常驻键 `project_context_check`（gateway 统一路由方案 §10，owner 2026-12-03 定稿）：开工取项目内容时顺带查该项目规矩，查空照常开工。
+
+### Added
+
+- **project_context_check**：task_start 响应恒带（每次都在，**不进** `suppress_static_note` 通道——静态 guidance 同 client 只回首次，常驻提醒不能跟着被省略）。文案：「任务属于某个项目时，取项目内容时顺带查一下该项目的做事规矩：memory.find(workspace=项目桶, tags_filter 含 project_rule)。结果为空就表示该项目还没有规矩，照常开工。」help(task_start) / SKILL / README 三处同文同步。gateway 侧不拼接、不在 plan_set 硬卡（方案 §10 已决）；直连与经网关的会话同样生效。
+
+790 测试绿（787 基线 + 3 新增）。
+
 ## [0.8.2] — 2026-12-02
 
 playbook 遵照话术补第三偏离情形（owner 2026-12-02 拍板「加」——0.8.1 上线当日 R2 终审指出的缺口获得确认）。
