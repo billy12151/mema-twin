@@ -12,23 +12,42 @@ from . import db, taxonomy, tenant
 # 受众画像伪类型前缀（v0.3.6）：aud-{audience_code} 存于 twin_prompt_versions，
 # 复用版本/rollback/镜像全套；画像派生自该受众的全部证据，不消耗证据。
 AUD_PREFIX = "aud-"
+# v0.9 项目规矩哨兵键空间（mema #1796）：proj-<裸码>；twin_tasks.project 存裸码
+PROJECT_PREFIX = "proj-"
 
-# 键空间分派（v0.4 R0；v0.8.0 加第三 kind）：twin_prompt_versions 里有真类型、
-# 受众画像伪类型、个人偏好层三种；playbook 不在本键空间（独立表
-# twin_playbooks）。pb- 前缀已在 validate_code_segment 保留。
+# 键空间分派（v0.4 R0；v0.8.0 加第三 kind；v0.9 加第四 kind）：twin_prompt_versions
+# 里有真类型、受众画像伪类型、个人偏好层、项目规矩四种；playbook 不在本键空间
+# （独立表 twin_playbooks）。pb-/proj- 前缀已在 validate_code_segment 保留。
 CODE_KIND_WORK_TYPE = "work_type"
 CODE_KIND_AUDIENCE_PROFILE = "audience_profile"
 # v0.8.0 通用规则层（owner 定义：个人对产出物的偏好，与受众正交，优先级最低）。
 # 单例保留码，不是 aud- 那种 N 实例前缀形态。
 CODE_KIND_GLOBAL_RULES = "global_rules"
 GLOBAL_CODE = "glb"
+# v0.9 项目规矩：每项目独立编译产物（proj-<code> 哨兵，project kind 清单授权）。
+CODE_KIND_PROJECT = "project"
 # kind 登记表——classify_code 的真源；守卫测试遍历它断言语义谓词真值表，
 # 第四 kind 加进来若忘了配谓词会在测试里炸（R2-甲 D1），而非静默走错分支。
-CODE_KINDS = (CODE_KIND_WORK_TYPE, CODE_KIND_AUDIENCE_PROFILE, CODE_KIND_GLOBAL_RULES)
+CODE_KINDS = (CODE_KIND_WORK_TYPE, CODE_KIND_AUDIENCE_PROFILE, CODE_KIND_GLOBAL_RULES,
+              CODE_KIND_PROJECT)
 
 
 def audience_profile_code(audience_code: str) -> str:
     return f"{AUD_PREFIX}{audience_code}"
+
+
+def project_code(project_bare: str) -> str:
+    """裸码 → 哨兵键（mini_clash → proj-mini_clash）。twin_tasks.project 存裸码
+    （D4 防双拼），落证据/编译/版本键时经此拼哨兵。"""
+    return f"{PROJECT_PREFIX}{project_bare}"
+
+
+def split_project(work_type: str) -> str | None:
+    """proj-mini_clash → mini_clash；非项目哨兵码返回 None。"""
+    wt = str(work_type or "")
+    if wt.startswith(PROJECT_PREFIX) and len(wt) > len(PROJECT_PREFIX):
+        return wt[len(PROJECT_PREFIX):]
+    return None
 
 
 def split_audience_profile(work_type: str) -> str | None:
@@ -41,11 +60,13 @@ def split_audience_profile(work_type: str) -> str | None:
 
 def classify_code(code: str) -> str:
     """伪类型分派单点：新增伪类型时在此扩展，替换散落的字符串特判（R0 收敛）。
-    v0.8.0：三值。调用方**禁止**写 `classify_code(x) == CODE_KIND_WORK_TYPE`
+    v0.9：四值。调用方**禁止**写 `classify_code(x) == CODE_KIND_WORK_TYPE`
     字面比较——按语义用下方两个谓词（R1 实证：glb 当第三 kind 后，散落的
     `==WORK_TYPE` 门会把它当外人——submit 永不消耗证据、void 不标 stale）。"""
     if code == GLOBAL_CODE:
         return CODE_KIND_GLOBAL_RULES
+    if split_project(code) is not None:
+        return CODE_KIND_PROJECT
     return (CODE_KIND_AUDIENCE_PROFILE
             if split_audience_profile(code) is not None
             else CODE_KIND_WORK_TYPE)
@@ -59,15 +80,16 @@ def _kind_of(code: str) -> str:
 
 
 def consumes_evidence(code: str) -> bool:
-    """submit 落版后 mark_compiled、void 时 _mark_persona_stale 的对象：
-    真类型 + 个人偏好层（两者都消耗证据，靠 uncompiled 信号驱动夜编）。
+    """submit 落版后 mark_compiled、void 时标 stale 的对象：
+    真类型 + 个人偏好层 + 项目规矩（三者都消耗证据，靠 uncompiled 信号驱动夜编）。
     受众画像是派生不消耗（AR-2）。未知 kind 抛错，不静默返回 False。"""
-    return _kind_of(code) in (CODE_KIND_WORK_TYPE, CODE_KIND_GLOBAL_RULES)
+    return _kind_of(code) in (CODE_KIND_WORK_TYPE, CODE_KIND_GLOBAL_RULES, CODE_KIND_PROJECT)
 
 
 def is_real_work_type(code: str) -> bool:
     """仅真类型：fallback donor 候选、跨类型 src 传导的扫描对象。
-    画像与个人偏好层都不是「工种」。未知 kind 抛错。"""
+    画像、个人偏好层、项目规矩都不是「工种」（项目规矩不参与跨类型 src 传导
+    ——素材包隔离下 proj 版本只引用 proj 行，方案 §4.2 D8）。未知 kind 抛错。"""
     return _kind_of(code) == CODE_KIND_WORK_TYPE
 
 
@@ -75,6 +97,12 @@ def _is_known_audience(conn: sqlite3.Connection, audience_code: str) -> bool:
     if taxonomy.by_code("audience", audience_code):
         return True
     return any(r["code"] == audience_code for r in db.custom_types(conn, "audience"))
+
+
+def _is_known_project(conn: sqlite3.Connection, project_bare: str) -> bool:
+    """v0.9：项目清单全部经 canonicalize 建立（is_custom=1，无内置码），
+    project kind 无 by_code 兜底——只查 DB 自建行。"""
+    return any(r["code"] == project_bare for r in db.custom_types(conn, "project"))
 
 
 def prompts_dir() -> Path:
@@ -172,12 +200,20 @@ def create_version(conn: sqlite3.Connection, work_type: str,
     if not (prompt_md or "").strip():
         raise ValueError("prompt_md must not be empty")
     aud_code = split_audience_profile(work_type)
+    proj_code = split_project(work_type)
     if aud_code is not None:
         # 受众画像伪类型（AR-1）：code 段必须是已知受众码，不走 work_type 枚举
         if not _is_known_audience(conn, aud_code):
             raise ValueError(f"unknown audience code: {aud_code!r}；画像码形如 aud-{aud_code}")
     elif work_type == GLOBAL_CODE:
         pass  # 个人偏好层单例：无后缀可校验（v0.8.0）
+    elif proj_code is not None:
+        # v0.9 项目规矩哨兵（mema #1796）：裸码必须命中 project 清单——
+        # 不加此分支则 is_known_work_type("proj-x")=False 必 ValueError，
+        # project submit 100% 落不了版（R1 P0-2）；仿 _is_known_audience 门
+        if not _is_known_project(conn, proj_code):
+            raise ValueError(f"unknown project code: {work_type!r}；"
+                             "先 twin(action=\"taxonomy\", data={\"kind\": \"project\"}) 查清单")
     elif not is_known_work_type(conn, work_type):
         raise ValueError(f"unknown work_type code: {work_type!r}；先 twin(action=\"taxonomy\") 查码或治理 pending")
     ids = [str(i) for i in (source_memory_ids or [])]

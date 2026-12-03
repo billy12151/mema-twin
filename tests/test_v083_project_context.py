@@ -1,10 +1,9 @@
-"""v0.8.3 task_start 常驻键 project_context_check 验收。
+"""v0.9（mema #1796 做件7）：project_context_check 常驻键退役断言。
 
-- 恒注：同 client 第二次 task_start 也带（这是本键存在的理由——静态 guidance
-  走 suppress_static_note 同 client 只回首次，常驻提醒不能跟着被省略）
-- 文案口径：指向 memory.find(workspace=项目桶, tags_filter 含 project_rule)，
-  查空=该项目还没有规矩、照常开工
-- help 同文：help(topic=task_start) 能查到该键说明
+0.8.3 的三用例处置（方案 §3.5）：①恒注断言翻转为键缺席（guidance 频控断言
+保留——它钉的是 suppress_static_note 在位）；②文案断言删除（无可翻转对象）；
+③ help 断言翻转为不再出现该键名。取项目规矩改 twin 原生注入（见
+test_v090_project_rules.py）。
 """
 from mema_twin import server
 
@@ -19,23 +18,17 @@ def _start(brief="b"):
                              "client": "zcode"})
 
 
-def test_task_start_carries_project_context_check_every_time():
+def test_task_start_project_context_check_retired():
     r1 = _start()
     assert r1["ok"], r1
-    r2 = _start(brief="b2")  # 同 client 第二次：guidance 会被省略，本键不许
+    r2 = _start(brief="b2")
     assert r2["ok"], r2
-    assert "guidance" not in r2  # 频控在位，证明第二次确实走到了省略分支
-    assert r1["project_context_check"] == r2["project_context_check"]
+    assert "guidance" not in r2  # 频控在位（S6/N2 不受退役影响）
+    assert "project_context_check" not in r1
+    assert "project_context_check" not in r2
 
 
-def test_project_context_check_copy_names_the_mema_query():
-    note = _start()["project_context_check"]
-    assert "memory.find" in note
-    assert "project_rule" in note
-    assert "结果为空" in note and "照常开工" in note
-
-
-def test_help_documents_project_context_check():
+def test_help_documents_no_project_context_check():
     h = _t("help", {"topic": "task_start"})
     assert h["ok"], h
-    assert "project_context_check" in h["help"]
+    assert "project_context_check" not in h["help"]

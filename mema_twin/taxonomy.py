@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-KINDS = ("work_type", "audience", "purpose")
+KINDS = ("work_type", "audience", "purpose", "project")
 
 
 @dataclass(frozen=True)
@@ -143,6 +143,10 @@ _BY_KIND: dict[str, tuple[CanonicalType, ...]] = {
     "work_type": _WORK_TYPES,
     "audience": _AUDIENCES,
     "purpose": _PURPOSES,
+    # v0.9 项目规矩维度：无内置码——清单起步为空，全部经 resolve(canonicalize)
+    # 人工授权建立（mema #1796 拍板2；_BY_KIND 缺键会让 _seed_types/all_types
+    # 在首连 KeyError，必须与 KINDS 同 commit——R1 P0-3 deploy-killer）
+    "project": (),
 }
 
 

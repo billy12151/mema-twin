@@ -209,22 +209,55 @@ def test_nightly_reject_dirty_meta_tolerated():
 # ---- 素材标记守卫 ----
 
 def test_material_markers_drift_guard():
-    """G1 标记漂移守卫：类型 + 受众两种素材包合起来覆盖全部标记——
+    """G1 标记漂移守卫：类型 + 受众 + 项目三种素材包合起来覆盖全部标记——
     模板改字而 MATERIAL_MARKERS 不同步会直接红，防止门静默失效。
     （v0.5.0 起取材本地化，无 mema find 需 stub。）
     v0.8.0：glb 个人偏好素材包只含标题/编译规则/旧版本/全部偏好证据/已作废条款
-    五类标记（无受众两节），单独断言其子集。"""
+    五类标记（无受众两节），单独断言其子集。
+    v0.9（IR1 对抗 P1-1）：项目素材包纳入守卫——项目标题/「该项目全部证据」两
+    标记曾被第二份旧 marker 定义块遮蔽，G1 对项目素材回声部分失明。"""
     m1 = server._twin_impl("compile", {"work_type": "周报"})
     m2 = server._twin_impl("compile", {"work_type": "aud-leadership"})
     m3 = server._twin_impl("compile", {"work_type": "glb"})
     assert m1["ok"] and m2["ok"] and m3["ok"]
     combined = m1["material"] + m2["material"] + m3["material"]
+    # v0.9：项目两标记由 test_material_markers_drift_guard_project 单独钉
+    #（项目素材包需先建档，不混进本守卫的 combined）
+    project_markers = ("mema-twin 项目规矩素材包", "## 该项目全部证据")
     for marker in templates.MATERIAL_MARKERS:
+        if marker in project_markers:
+            continue
         assert marker in combined, marker
     for marker in ("mema-twin 个人偏好素材包", "## 编译规则", "## 旧版本 prompt",
                    "## 全部偏好证据", "## 已作废条款"):
         assert marker in m3["material"], marker
     assert "个人产出偏好（缺省底色" in m3["material"]  # 让位头进了编译规则
+
+
+def test_material_markers_drift_guard_project():
+    """v0.9 项目素材包单独守卫（IR1 对抗 P1-1：两个项目标记曾被旧定义块
+    遮蔽出生效集——本测试直接钉「生效集含项目标记且出现在项目素材包」）。"""
+    assert "mema-twin 项目规矩素材包" in templates.MATERIAL_TITLE_MARKERS
+    assert "该项目全部证据" in templates.MATERIAL_SECTION_MARKERS
+    # 建项目+写一条证据 → compile → 素材包含两个项目标记
+    from mema_twin import db
+    r = server._twin_impl("write", {"content": "占位", "work_type": "work_report",
+                                    "audience": "高层", "purpose": "同步"})
+    ticket = server._twin_impl(
+        "write", {"content": "临时", "scope": "project", "project": "守卫项目"})
+    assert not ticket["ok"]
+    pid = ticket["fields"]["project"]["pending_id"]
+    c = server._twin_impl("resolve", {"pending_id": pid, "decision": "canonicalize",
+                                      "new_type": {"code": "guard_p", "zh": "守卫项目",
+                                                   "description": "漂移守卫用项目"}})
+    assert c["ok"], c
+    server._twin_impl("write", {"content": "规矩条目", "scope": "project",
+                                "project": "guard_p"})
+    m = server._twin_impl("compile", {"work_type": "proj-guard_p"})
+    assert m["ok"], m
+    assert "mema-twin 项目规矩素材包" in m["material"]
+    assert "## 该项目全部证据" in m["material"]
+    assert "## 编译规则" in m["material"]
 
 
 # ---- 对账与去重（评审轮2 P1-1）----

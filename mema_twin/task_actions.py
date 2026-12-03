@@ -12,17 +12,14 @@ import json
 import sqlite3
 
 from . import db, exec_actions, flow, identity, normalize, store, taxonomy, templates
+from . import project_match
 from .compile_actions import _read_evidence_rows
 
-#: v0.8.3 task_start 常驻键 project_context_check 的正文：开工取项目内容时
-#: 顺带查该项目规矩（gateway 统一路由方案 §10）。恒注——不进
-#: suppress_static_note 通道（guidance 同 client 只在首次返回，常驻提醒不能
-#: 跟着被省略）。
-_PROJECT_CONTEXT_CHECK = (
-    "任务属于某个项目时，取项目内容时顺带查一下该项目的做事规矩："
-    "memory.find(workspace=项目桶, tags_filter 含 project_rule)。"
-    "结果为空就表示该项目还没有规矩，照常开工。"
-)
+# v0.9（mema #1796 做件7）：project_context_check 常驻键退役——它指向的
+# mema project_rule 查询在新世界里无的放矢（mema 生产从未有过该标签数据，
+# 移除零风险；#1794 发版内容属设计内过渡）。取项目规矩改 twin 原生注入：
+# task_start 传 project / brief 预匹配自动命中 → project_rules_md；
+# 两键缺席 = 该项目还没有规矩（方案 §3.5）。
 
 
 def _task_persona(conn, code: str | None) -> dict | None:
@@ -406,6 +403,159 @@ def _coerce_have_glb_version(data: dict):
     return n
 
 
+def _coerce_have_project_version(data: dict):
+    """have_project_rules_version 矫正（v0.9，方案 §3.1）：口径照
+    _coerce_have_glb_version 同款（bool/float/负数/小数字符串拒、0 放行、
+    上界 2^63-1）。"""
+    v = data.get("have_project_rules_version")
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, (int, str)):
+        raise ValueError(f"invalid have_project_rules_version: {v!r}")
+    try:
+        n = int(v)
+    except ValueError as e:
+        raise ValueError(f"invalid have_project_rules_version: {v!r}") from e
+    if n < 0 or n > 2**63 - 1:
+        raise ValueError(f"invalid have_project_rules_version: {v!r}")
+    return n
+
+
+# v0.9 项目规矩注入三件套（方案 §3.3）：supplement 帽 5 条/2000 字符
+# （照 _global_rules_supplement_payload 同款；编译预算 2000 单帽——
+# 注入面与编译面对齐，超帽截旧留新）
+PROJECT_RULES_SUPPLEMENT_MAX = 5
+_PROJECT_SUPP_CHARS_CAP = 2000
+
+_PROJECT_RULES_NOTE = (
+    "项目规矩：低于你当场的指示，高于 persona/受众/个人偏好；"
+    "同一件事另有规定时按本序取")
+
+
+def _project_stale_notice(bare_code: str, version) -> dict:
+    """项目规矩 stale 警示（v0.9，`_notice` 后缀照 persona/glb 家族；
+    meta 键经 pref_actions.stale_meta_key 单点映射 → project_stale:proj-{bare}
+    ——IR1 线1 P2-5：读键也走单点 helper，防键族漂移）"""
+    from .pref_actions import stale_meta_key
+    raw = flow.get_meta(stale_meta_key(store.project_code(bare_code)))
+    if not raw:
+        return {}
+    try:
+        rec = json.loads(raw)
+    except (ValueError, TypeError):
+        rec = {}
+    voided = rec.get("voided") if isinstance(rec, dict) else None
+    if not voided:
+        return {}
+    ver_txt = f"v{version} " if version is not None else ""
+    return {"project_rules_stale_notice": (
+        f"项目「{bare_code}」规矩 {ver_txt}尚含已作废条款（voided: {voided}）"
+        "待夜编重编——对应条款不得视为有效，以 owner 当前指示为准")}
+
+
+def _project_supplement_payload(bare_code: str, rec: dict | None) -> dict:
+    """未编译项目规矩原文增补（v0.9）：独立键（绝不混 persona_supplement）、
+    帽 5 条/2000 字符、note 带「未经编译，原文直注」+优先级声明。
+    （照 _global_rules_supplement_payload 同构；键族 project_rules_*）"""
+    conn = db.connect()
+    try:
+        rows = db.uncompiled_evidence(conn, store.project_code(bare_code))
+    finally:
+        conn.close()
+    if not rows:
+        return {}
+    total = len(rows)
+    rows = rows[-PROJECT_RULES_SUPPLEMENT_MAX:]  # ORDER BY id：尾部即最新
+    evidence, skipped = _read_evidence_rows(rows)
+    if not evidence:
+        return {"project_rules_supplement_skipped": skipped} if skipped else {}
+    kept: list[dict] = []
+    used = 0
+    for e in evidence:
+        n = len(e.get("content") or "")
+        if kept and used + n > _PROJECT_SUPP_CHARS_CAP:
+            break
+        kept.append(e)
+        used += n
+    evidence = kept
+    zh = _project_zh(bare_code)
+    if rec is not None and rec.get("version") is not None:
+        note = (f"以下为尚未被项目「{zh}」规矩 v{rec['version']} 吸收的条目"
+                f"（未经编译，原文直注），与 v{rec['version']} 冲突时以增补为准；")
+    else:
+        note = (f"项目「{zh}」尚无编译版规矩，以下为已沉淀的项目规矩原文"
+                "（未经编译，原文直注），按其执行；")
+    if total > len(evidence):
+        note += (f"另有 {total - len(evidence)} 条更早的未编译条目未带上，建议 "
+                 f"compile(work_type=\"{store.project_code(bare_code)}\") 整理；")
+    note += _PROJECT_RULES_NOTE
+    out = {"project_rules_supplement": evidence,
+           "project_rules_supplement_note": note}
+    if skipped:
+        out["project_rules_supplement_skipped"] = skipped
+    return out
+
+
+def _project_zh(bare_code: str) -> str:
+    conn = db.connect()
+    try:
+        for r in db.type_rows(conn, "project"):
+            if r["code"] == bare_code:
+                return r["label_zh"]
+    finally:
+        conn.close()
+    return bare_code
+
+
+def _project_zh_from_rows(rows: list, bare_code: str) -> str:
+    """预匹配用：从已取的清单行里拿 zh（免二次查库）。"""
+    for r in rows:
+        if str(r["code"]).strip() == bare_code:
+            return str(r["label_zh"]).strip()
+    return bare_code
+
+
+def _project_rules_payload(bare_code: str,
+                           have_project_rules_version=None) -> dict:
+    """项目规矩注入（v0.9，方案 §3.3）：四态——编译版全文/申报短路/原文增补/
+    两键缺席（该项目还没有规矩，不是出错）。三入口（start/resume/revise）
+    同款；stale notice 有则附；优先级声明 note 见 _PROJECT_RULES_NOTE。"""
+    conn = db.connect()
+    try:
+        rec = store.get_active(conn, store.project_code(bare_code))
+    finally:
+        conn.close()
+    if rec is None or not (rec.get("prompt_md") or "").strip():
+        # 无编译版：原文增补仍附（首日可见性载体）；全空返回 {} 零键=没规矩
+        return _project_supplement_payload(bare_code, None)
+    try:
+        cur = int(rec["version"])
+    except (TypeError, ValueError):
+        cur = None
+    declarable = (not rec.get("from_mirror") and cur is not None
+                  and have_project_rules_version is not None)
+    if declarable and have_project_rules_version == cur:
+        out = {"project_rules_version": cur, "project_rules_unchanged": True,
+               "project_rules_note": (
+                   f"项目「{_project_zh(bare_code)}」规矩 v{cur} 与此前注入一致，"
+                   "沿用上文即可；" + _PROJECT_RULES_NOTE
+                   + "；上文不可见时 twin(action=\"get\", data={\"project\": \""
+                     + bare_code + "\"}) 取全文")}
+        out.update(_project_stale_notice(bare_code, cur))
+        out.update(_project_supplement_payload(bare_code, rec))
+        return out
+    out = {"project_rules_version": cur,
+           "project_rules_md": rec["prompt_md"],
+           "project_rules_note": _PROJECT_RULES_NOTE}
+    if declarable and have_project_rules_version != cur:
+        out["project_rules_note"] = (
+            f"项目「{_project_zh(bare_code)}」规矩已从 v{have_project_rules_version} "
+            f"变更为 v{cur}，以本次注入为准；" + _PROJECT_RULES_NOTE)
+    out.update(_project_stale_notice(bare_code, cur))
+    out.update(_project_supplement_payload(bare_code, rec))
+    return out
+
+
 # 未编译增补上限（#905-②拍板：10 条）：夜间任务收口后增补 ≤1 天写入量，
 # 上限是用户没建夜间任务时的保险丝——截旧留新 + 提醒手动编译，不无限膨胀。
 SUPPLEMENT_MAX = 10
@@ -644,6 +794,11 @@ def _action_task_start(data: dict) -> dict:
     except ValueError as e:
         return {"ok": False, "error": "invalid_input",
                 "field": "have_audience_versions", "reason": str(e)}
+    try:
+        have_proj = _coerce_have_project_version(data)
+    except ValueError as e:
+        return {"ok": False, "error": "invalid_input",
+                "field": "have_project_rules_version", "reason": str(e)}
     flow.ensure_schema()
     conn = db.connect()
     try:
@@ -658,7 +813,8 @@ def _action_task_start(data: dict) -> dict:
             if not raw:
                 if kind == "work_type":
                     return {"ok": False, "error": "invalid_input", "field": kind, "reason": "required"}
-                # audience/purpose 可选（v0.3.8 维持）：未提供不归一、不注入画像
+                # audience/purpose/project 可选（v0.9 project 由预匹配兜底）：
+                # 未提供不归一、不注入
                 dims[kind] = {"ok": False, "kind": kind, "raw": "", "code": None, "matched_by": None}
                 continue
             if len(raw) > 200:
@@ -680,6 +836,29 @@ def _action_task_start(data: dict) -> dict:
             if gate is not None:
                 return gate
             # 全部被并发裁定：dims 已被 gate_reject 就地改写为命中，继续建档
+        # v0.9 brief 词法预匹配（mema #1796 拍板①，方案 §3.2）：未传 project
+        # 时对清单做确定性词法匹配——唯一命中自动采用（落任务行与显式传同权）；
+        # 多命中附候选软提示不阻塞；零命中/清单外静默零动作。显式传了则完全跳过。
+        project_match_note: str | None = None
+        project_candidates = None
+        if not dims["project"].get("ok"):
+            proj_rows = db.type_rows(conn, "project")
+            if proj_rows:
+                m = project_match.match_project(brief, proj_rows)
+                if m.code is not None:
+                    zh = _project_zh_from_rows(proj_rows, m.code)
+                    dims["project"] = {"ok": True, "kind": "project", "raw": m.matched_name,
+                                       "code": m.code, "label_zh": zh,
+                                       "matched_by": "brief_match"}
+                    # IR1 对抗 P3-2：项目零规矩时两键缺席=实际什么都没注入，
+                    # note 措辞随注入实况分叉，不与「两键缺席=没规矩」话术打架
+                    project_match_note = (
+                        f"本任务按 brief 字面命中 project={zh}，其规矩将随后注入"
+                        "（尚无沉淀规矩时两键缺席=该项目还没有规矩，照常开工）；"
+                        "若与本任务无关：task_resume(task_id, project_clear=true) 清除，"
+                        "或显式重开传正确 project")
+                elif m.candidates:
+                    project_candidates = [dict(c) for c in m.candidates]
         code = dims["work_type"]["code"]
         persona = _task_persona(conn, code)
     finally:
@@ -726,9 +905,17 @@ def _action_task_start(data: dict) -> dict:
         channel="task_start")
     if _guidance is not None:
         out["guidance"] = _guidance
-    # v0.8.3 常驻键：每次 task_start 都带，不随 guidance 同 client 省略——
-    # 开工取项目内容时顺带查该项目规矩；直连与经网关的会话同样生效。
-    out["project_context_check"] = _PROJECT_CONTEXT_CHECK
+    # v0.9（做件7）：project_context_check 常驻键退役——取项目规矩改原生注入
+    #（见下 _project_rules_payload；两键缺席=该项目还没有规矩，SKILL 已写明）
+    # v0.9 项目规矩注入（方案 §3.3）：预匹配命中说明置顶（IR1 线2 P2-5——
+    # note 先插，project_rules_* 载荷按挂载序在受众/glb 之后）
+    if project_match_note:
+        out["project_match_note"] = project_match_note
+    if project_candidates:
+        out["project_match_candidates"] = project_candidates
+        out["project_match_note"] = (
+            "brief 字面命中多个项目，本次未注入项目规矩照常开工——按清单让用户选，"
+            "勿自动猜；选定后下次显式传 project")
     # 受众画像注入：与 persona/增补独立，任何分支都随响应进场（audience 未归一则空）
     aud_dim = dims.get("audience") or {}
     aud_code = aud_dim.get("code") if aud_dim.get("ok") else None
@@ -736,6 +923,12 @@ def _action_task_start(data: dict) -> dict:
         out.update(_audience_payload(aud_code, code, have_audience_versions=have_auds))
     # v0.8.0 个人偏好层：三入口无条件恒注（画像之后 persona 之前），任何分支都进场
     out.update(_global_rules_payload(None, have_glb))
+    # v0.9 项目规矩（挂载序：受众→glb→project→persona→playbook，与 resume/revise
+    # 一致——IR1 线2 P3-2；match_note 已在上方置顶）
+    proj_dim = dims.get("project") or {}
+    proj_bare = proj_dim.get("code") if proj_dim.get("ok") else None
+    if proj_bare:
+        out.update(_project_rules_payload(proj_bare, have_proj))
     if persona:
         out.update(_persona_injection(persona, have))
         out.update(supplement)
@@ -988,6 +1181,25 @@ def _action_task_resume(data: dict) -> dict:
     except ValueError as e:
         return {"ok": False, "error": "invalid_input",
                 "field": "have_audience_versions", "reason": str(e)}
+    try:
+        have_proj = _coerce_have_project_version(data)
+    except ValueError as e:
+        return {"ok": False, "error": "invalid_input",
+                "field": "have_project_rules_version", "reason": str(e)}
+    # v0.9 D7（R2 对抗 P2-5）：project_clear 严格布尔（no_sediment 先例——
+    # 字符串 "false" 经 bool() 变 True 等于伪造清除）
+    proj_clear_raw = data.get("project_clear")
+    if proj_clear_raw is not None and not isinstance(proj_clear_raw, bool):
+        return {"ok": False, "error": "invalid_input", "field": "project_clear",
+                "reason": f"必须是布尔字面量 true/false（收到 {proj_clear_raw!r}）"}
+    proj_clear = bool(proj_clear_raw)
+    proj_new = str(data.get("project") or "").strip()
+    if proj_clear and proj_new:
+        return {"ok": False, "error": "invalid_input", "field": "project",
+                "reason": "project（覆盖）与 project_clear=true（清除）二选一"}
+    if len(proj_new) > 200:
+        return {"ok": False, "error": "invalid_input", "field": "project",
+                "reason": "过长（上限 200 字符）"}
     flow.ensure_schema()
     record = flow.get_task(int(tid))
     if not record:
@@ -1008,6 +1220,30 @@ def _action_task_resume(data: dict) -> dict:
     dims = {k: {"ok": bool(record.get(k)), "kind": k, "raw": record.get(f"{k}_raw") or "",
                 "code": record.get(k), "matched_by": "db_alias" if record.get(k) else None}
             for k in taxonomy.KINDS}
+    # v0.9 D7（方案 §3.3，R2 对抗 P1-2/P2-5）：project 覆盖/清空作用于**子行
+    # dims**（insert 子行模型，不 UPDATE 旧行）——改写必须在 insert_task 前；
+    # 注入一律读此处的最终 dims，禁止读旧 record.get("project")
+    if proj_clear:
+        dims["project"] = {"ok": False, "kind": "project", "raw": "", "code": None,
+                           "matched_by": None}
+    elif proj_new:
+        conn = db.connect()
+        try:
+            r = normalize.normalize_value("project", proj_new, conn,
+                                          content=record.get("brief") or "",
+                                          client=identity.effective_client(data) or "",
+                                          source_kind="task_start")
+            if r.get("error"):
+                return {"ok": False, "error": "invalid_input", "field": "project",
+                        "reason": r.get("reason")}
+            if not r.get("ok"):
+                gate = normalize.gate_reject([r])
+                if gate is not None:
+                    return gate
+                # 并发裁定命中：r 已被就地改写
+            dims["project"] = r
+        finally:
+            conn.close()
     conn = db.connect()
     try:
         resume_code = record.get("work_type")
@@ -1063,6 +1299,12 @@ def _action_task_resume(data: dict) -> dict:
                                      have_audience_versions=have_auds))
     # v0.8.0 个人偏好层：三入口无条件恒注（画像之后 persona 之前）
     out.update(_global_rules_payload(None, have_glb))
+    # v0.9 项目规矩注入：读**子行 dims 的最终 project**（覆盖/清空后的值），
+    # 不是旧 record——照抄旧 record 会把覆盖吃掉（R2 对抗 P1-2）
+    _proj_dim = dims.get("project") or {}
+    _proj_bare = _proj_dim.get("code") if _proj_dim.get("ok") else None
+    if _proj_bare:
+        out.update(_project_rules_payload(_proj_bare, have_proj))
     if persona:
         out.update(_persona_injection(persona, have))
         out.update(supplement)
@@ -1130,6 +1372,23 @@ def _action_task_revise(data: dict) -> dict:
     except ValueError as e:
         return {"ok": False, "error": "invalid_input",
                 "field": "have_audience_versions", "reason": str(e)}
+    try:
+        have_proj = _coerce_have_project_version(data)
+    except ValueError as e:
+        return {"ok": False, "error": "invalid_input",
+                "field": "have_project_rules_version", "reason": str(e)}
+    proj_clear_raw = data.get("project_clear")
+    if proj_clear_raw is not None and not isinstance(proj_clear_raw, bool):
+        return {"ok": False, "error": "invalid_input", "field": "project_clear",
+                "reason": f"必须是布尔字面量 true/false（收到 {proj_clear_raw!r}）"}
+    proj_clear = bool(proj_clear_raw)
+    proj_new = str(data.get("project") or "").strip()
+    if proj_clear and proj_new:
+        return {"ok": False, "error": "invalid_input", "field": "project",
+                "reason": "project（覆盖）与 project_clear=true（清除）二选一"}
+    if len(proj_new) > 200:
+        return {"ok": False, "error": "invalid_input", "field": "project",
+                "reason": "过长（上限 200 字符）"}
     flow.ensure_schema()
     record = flow.get_task(int(tid))
     if not record:
@@ -1151,6 +1410,27 @@ def _action_task_revise(data: dict) -> dict:
     dims = {k: {"ok": bool(record.get(k)), "kind": k, "raw": record.get(f"{k}_raw") or "",
                 "code": record.get(k), "matched_by": "db_alias" if record.get(k) else None}
             for k in taxonomy.KINDS}
+    # v0.9 D7：project 覆盖/清空作用于子行 dims（同 resume；注入读最终 dims）
+    if proj_clear:
+        dims["project"] = {"ok": False, "kind": "project", "raw": "", "code": None,
+                           "matched_by": None}
+    elif proj_new:
+        conn = db.connect()
+        try:
+            r = normalize.normalize_value("project", proj_new, conn,
+                                          content=new_brief or record.get("brief") or "",
+                                          client=identity.effective_client(data) or "",
+                                          source_kind="task_start")
+            if r.get("error"):
+                return {"ok": False, "error": "invalid_input", "field": "project",
+                        "reason": r.get("reason")}
+            if not r.get("ok"):
+                gate = normalize.gate_reject([r])
+                if gate is not None:
+                    return gate
+            dims["project"] = r
+        finally:
+            conn.close()
     # v0.4.8 A2'：建档前读 active persona（子任务行记实际注入版本，不再抄
     # 父行——父行是建档时的版本号，中途 compile/rollback 后已失真）
     conn = db.connect()
@@ -1232,6 +1512,11 @@ def _action_task_revise(data: dict) -> dict:
                                      have_audience_versions=have_auds))
     # v0.8.0 个人偏好层：三入口无条件恒注（画像之后 persona 之前）
     out.update(_global_rules_payload(None, have_glb))
+    # v0.9 项目规矩注入：读子行 dims 最终 project（同 resume，R2 对抗 P1-2）
+    _proj_dim = dims.get("project") or {}
+    _proj_bare = _proj_dim.get("code") if _proj_dim.get("ok") else None
+    if _proj_bare:
+        out.update(_project_rules_payload(_proj_bare, have_proj))
     if persona:
         out.update(_persona_injection(persona, have))
         out.update(supplement)

@@ -359,11 +359,13 @@ def test_predicate_truth_table():
         store.CODE_KIND_WORK_TYPE: (True, True),
         store.CODE_KIND_AUDIENCE_PROFILE: (False, False),
         store.CODE_KIND_GLOBAL_RULES: (True, False),
+        # v0.9 项目规矩：消耗证据（persona/glb 范式）；非真工种（donor/跨类型传导隔离）
+        store.CODE_KIND_PROJECT: (True, False),
     }
     assert len(store.CODE_KINDS) == len(expect)
     for kind, (consumes, real) in expect.items():
         sample = {"work_type": "work_report", "audience_profile": "aud-self",
-                  "global_rules": "glb"}[kind]
+                  "global_rules": "glb", "project": "proj-x"}[kind]
         assert store.consumes_evidence(sample) is consumes, kind
         assert store.is_real_work_type(sample) is real, kind
     # 任意码（含未登记码）谓词不炸——classify 的 else 分支归 WORK_TYPE（现状语义）

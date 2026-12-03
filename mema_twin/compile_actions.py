@@ -13,7 +13,7 @@ import os
 import re
 
 from . import db, flow, identity, store, taxonomy, templates, toolcheck
-from .pref_actions import _mark_persona_stale
+from .pref_actions import _mark_persona_stale, stale_meta_key
 
 # v0.6 B6：persona 素材包软闸（不截断——全量投影拍板 v0.3.7 不破）。默认对齐
 # playbook 素材包既有 60k 闸先例（templates.py）；env 可调，非法值回落默认
@@ -137,8 +137,16 @@ def _action_compile(data: dict) -> dict:
     conn = db.connect()
     try:
         is_glb = wt == store.GLOBAL_CODE  # v0.8.0 个人偏好层单例短路（不走 work_type 枚举）
-        aud = None if is_glb else store.split_audience_profile(wt)
+        proj = None if is_glb else store.split_project(wt)
+        aud = None if (is_glb or proj is not None) else store.split_audience_profile(wt)
         if is_glb:
+            code = wt
+        elif proj is not None:
+            # v0.9 项目规矩路（mema #1796）：proj-{bare} 裸码必须命中 project 清单
+            if not store._is_known_project(conn, proj):
+                return {"ok": False, "error": "invalid_input", "field": "work_type",
+                        "reason": (f"unknown project code: {wt!r}（合法项目先 "
+                                   "twin(action=\"taxonomy\", data={\"kind\": \"project\"}) 查）")}
             code = wt
         elif aud is not None:
             if not store._is_known_audience(conn, aud):
@@ -152,7 +160,7 @@ def _action_compile(data: dict) -> dict:
             if not code:
                 return {"ok": False, "error": "invalid_input", "field": "work_type",
                         "reason": "unknown code；先 twin(action=\"taxonomy\") 查码或治理 pending"}
-        t = None if is_glb else taxonomy.by_code("work_type", code)
+        t = None if (is_glb or proj is not None) else taxonomy.by_code("work_type", code)
         active = store.get_active(conn, code)
         identity.effective_client(data)  # 身份校验 fail-fast（与入口同款）
         if aud is not None:
@@ -164,6 +172,11 @@ def _action_compile(data: dict) -> dict:
             # 相同）；取数放证据之后（评审轮2 P3-5：并发 void 落在两查询之间时，
             # 「素材含该条+stale 次晚自愈」比「整条消失」安全）
             voided = db.voided_audience_evidence(conn, aud)
+        elif proj is not None:
+            # v0.9 项目规矩素材（proj-{bare} 单桶，类型语义取数；无受众参考节）
+            evidence, skipped = _fetch_evidence(conn, code)
+            audience_profiles = None
+            voided = db.voided_evidence(conn, code)
         else:
             # 个人偏好层走类型语义取数（单桶：alive/voided 按 work_type='glb'）
             evidence, skipped = _fetch_evidence(conn, code)
@@ -190,6 +203,13 @@ def _action_compile(data: dict) -> dict:
         })
     if is_glb:
         title_zh = "个人偏好"
+    elif proj is not None:
+        conn_t = db.connect()
+        try:
+            title_zh = next((r["label_zh"] for r in db.type_rows(conn_t, "project")
+                             if r["code"] == proj), proj)
+        finally:
+            conn_t.close()
     elif aud is not None:
         at = taxonomy.by_code("audience", aud)
         title_zh = at.zh if at else aud
@@ -198,7 +218,7 @@ def _action_compile(data: dict) -> dict:
     material = templates.compile_prompt_material(
         aud or code, title_zh, active, evidence,
         audience_profiles=audience_profiles, audience_mode=aud is not None,
-        global_mode=is_glb, voided=voided)
+        global_mode=is_glb, project_mode=proj is not None, voided=voided)
     # v0.5.0：mema 冲突警示节（conflict_warning）随 sink 数据面退役整体移除
     #（偏好已自持，写时语义冲突检测不再服务 twin——方案 §3.4）
 
@@ -431,9 +451,14 @@ def _action_submit(data: dict) -> dict:
                 "reason": "origin 仅接受 scheduled（夜间定时任务来源标记），交互式编译不要传"}
     prompt_md = str(data["prompt_md"])
     # 灾难帽按 kind：persona/画像共用 100000；个人偏好层 20000——它的成本乘在
-    # 所有任务上（v0.8.0；2000 软预算仍只靠编译规则，机器不拦）
+    # 所有任务上（v0.8.0；2000 软预算仍只靠编译规则，机器不拦）。v0.9 项目规矩
+    # 20000 同档（每项目产物只乘在该项目任务上，量级同 glb；owner 拍板③ 2000
+    # 软帽+本灾难帽双层，与 glb 现行结构同构——R2 复核拍板符合性判断②）
     _wt_raw = str(data["work_type"]).strip()
-    _cap = _GLB_CAP_CHARS if _wt_raw == store.GLOBAL_CODE else 100_000
+    if _wt_raw == store.GLOBAL_CODE or store.split_project(_wt_raw) is not None:
+        _cap = _GLB_CAP_CHARS
+    else:
+        _cap = 100_000
     if len(prompt_md) > _cap:
         # 轮2 P3-3：失控的编译会话不配变成每次注入的全额负担
         return {"ok": False, "error": "invalid_input", "field": "prompt_md",
@@ -441,9 +466,17 @@ def _action_submit(data: dict) -> dict:
     conn = db.connect()
     try:
         is_glb = _wt_raw == store.GLOBAL_CODE  # v0.8.0 个人偏好层单例短路
-        aud = None if is_glb else store.split_audience_profile(_wt_raw)
+        proj = None if is_glb else store.split_project(_wt_raw)
+        aud = None if (is_glb or proj is not None) else store.split_audience_profile(_wt_raw)
         if is_glb:
             code = _wt_raw
+        elif proj is not None:
+            # v0.9 项目规矩（mema #1796）：裸码必须命中 project 清单
+            if not store._is_known_project(conn, proj):
+                return {"ok": False, "error": "invalid_input", "field": "work_type",
+                        "reason": (f"unknown project code: {_wt_raw!r}（合法项目先 "
+                                   "twin(action=\"taxonomy\", data={\"kind\": \"project\"}) 查）")}
+            code = str(data["work_type"])
         elif aud is not None:
             # 受众画像伪类型（AR-1/AR-6）：不走 work_type 枚举，校验受众段
             if not store._is_known_audience(conn, aud):
@@ -524,7 +557,7 @@ def _action_submit(data: dict) -> dict:
             if (active is not None and active.get("version") is not None
                     and {str(i) for i in source_ids}
                     <= {str(i) for i in (active.get("source_memory_ids") or [])}
-                    and flow.get_meta(f"persona_stale:{code}") is None):
+                    and flow.get_meta(stale_meta_key(code)) is None):
                 # 证据基座收缩旁路（评审轮1 P1-1）：void 之后期望集收缩（E ⊊ old），
                 # 受众画像/类型的重抽象提交必是旧 source 集的真子集——必须放行，
                 # 否则 void 驱动的重编被阻尼永久拦死、stale 永不清零。只有
@@ -551,7 +584,7 @@ def _action_submit(data: dict) -> dict:
         flow.ensure_schema()
         _voided_src: list[int] = []
         _stale_unreadable = False
-        stale_raw = flow.get_meta(f"persona_stale:{code}")
+        stale_raw = flow.get_meta(stale_meta_key(code))
         if stale_raw:
             try:
                 _stale_rec = json.loads(stale_raw)
@@ -633,8 +666,15 @@ def _action_submit(data: dict) -> dict:
         rec.setdefault("warnings", []).append(
             "[验证门:stale记录损坏] persona_stale 记录无法解析（腐化）——保守保留"
             "重编信号未验证剔除，请人工核对（twin(action=\"status\") 看 persona_stale）")
-    elif flow.get_meta(f"persona_stale:{code}") is not None:
-        flow.delete_meta(f"persona_stale:{code}")  # 作废条款已被本版吸收剔除
+    elif flow.get_meta(stale_meta_key(code)) is not None:
+        flow.delete_meta(stale_meta_key(code))  # 作废条款已被本版吸收剔除
+    # v0.9 项目规矩：产物超 2000 软帽时落版回执显眼警告（owner 拍板③软帽 +
+    # R2 对抗 P2-4：观察面——status/backlog 提醒每 3 天，此处即时可见）
+    if store.split_project(code) is not None and len(prompt_md) > templates.BUDGET_PROJECT_CHARS:
+        rec.setdefault("warnings", []).append(
+            f"[预算超限] 项目规矩 v{rec['version']} 正文 {len(prompt_md)} 字符超 "
+            f"{templates.BUDGET_PROJECT_CHARS} 软帽（灾难帽 {_GLB_CAP_CHARS} 内放行）——"
+            "该项目每次 task_start 恒注全文，建议下次编译按序压缩（同源合并/示例外置）")
     # v0.7.6 WS3b：晨报建议作废清单落库（缺席=保留现存清单）
     if cull_items is not None:
         flow.set_meta(f"cull_suggest:{code}", json.dumps(
@@ -657,6 +697,14 @@ def _action_submit(data: dict) -> dict:
         rec["session_note"] = (f"请提醒用户：个人偏好 v{rec['version']} 已生效（{replaced}），"
                                "后续任务 task_start 自动注入；同会话重复注入可传 "
                                f"have_global_rules_version={rec['version']} 省重复全文。"
+                               "本编译会话到此收尾即弃。")
+        return rec
+    if store.split_project(code) is not None:
+        # v0.9 项目规矩落版回执（申报键 have_project_rules_version，glb 分支同构）
+        rec["note"] = templates.STRONG_MODEL_NOTE
+        rec["session_note"] = (f"请提醒用户：项目规矩 v{rec['version']} 已生效（{replaced}），"
+                               "后续 task_start(project=…) 自动注入；同会话重复建档同项目可传 "
+                               f"have_project_rules_version={rec['version']} 省重复全文。"
                                "本编译会话到此收尾即弃。")
         return rec
     rec["session_note"] = (f"请提醒用户：v{rec['version']} 已生效（{replaced}），"
@@ -693,8 +741,16 @@ def _action_rollback(data: dict) -> dict:
         if wt == store.GLOBAL_CODE:  # v0.8.0 个人偏好层单例短路
             code = wt
         else:
-            aud = store.split_audience_profile(wt)
-            if aud is not None:
+            proj = store.split_project(wt)
+            aud = None if proj is not None else store.split_audience_profile(wt)
+            if proj is not None:
+                # v0.9 项目规矩同样可回滚（mema #1796 做件4：每项目独立 rollback）
+                if not store._is_known_project(conn, proj):
+                    return {"ok": False, "error": "invalid_input", "field": "work_type",
+                            "reason": (f"unknown project code: {wt!r}（合法项目先 "
+                                       "twin(action=\"taxonomy\", data={\"kind\": \"project\"}) 查）")}
+                code = wt
+            elif aud is not None:
                 # 受众画像同样可回滚（轮1 P1-2）：夜间抽象坏了也要能一键回上一版
                 if not store._is_known_audience(conn, aud):
                     return {"ok": False, "error": "invalid_input", "field": "work_type",
@@ -739,6 +795,8 @@ def _action_rollback(data: dict) -> dict:
             if revived:
                 for mid in revived:
                     _mark_persona_stale(code, mid)
+                _sk = ("project_stale" if store.split_project(code) is not None
+                       else "persona_stale")
                 out["warnings"] = [f"回滚目标版的来源含已作废证据 {revived}：已重标 "
-                                   "persona_stale，夜间任务将重编剔除该条款"]
+                                   f"{_sk}，夜间任务将重编剔除该条款"]
     return out

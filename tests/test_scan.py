@@ -119,9 +119,11 @@ def test_spec_single_task():
     assert names == ["twin_nightly_compile"]
     nightly = spec["tasks"][0]
     assert nightly["cadence"] == "daily"
+    # v0.9：项目支线 2 calls（索引 6/7——工种落版后受众画像前，R2 对抗 P2-1）
     assert [c["action"] for c in nightly["calls"]] == [
         "status", "task_evaluate", "playbook_submit", "pending",
-        "compile", "submit", "compile", "submit"]
+        "compile", "submit", "compile", "submit", "compile", "submit"]
+    assert "proj-" in json.dumps(nightly["calls"][6]["data"])
     # 评估支线前置：task_evaluate 带 origin=scheduled（夜编清章：把提醒还给白天）
     evaluate_call = nightly["calls"][1]
     assert evaluate_call["data"]["origin"] == "scheduled"

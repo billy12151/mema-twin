@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS twin_tasks(
   work_type_raw TEXT NOT NULL DEFAULT '',
   audience_raw TEXT NOT NULL DEFAULT '',
   purpose_raw TEXT NOT NULL DEFAULT '',
+  project TEXT,
+  project_raw TEXT,
   brief TEXT NOT NULL,
   interpreted_intent TEXT,
   deliverable_md TEXT NOT NULL DEFAULT '',
@@ -240,15 +242,18 @@ def insert_task(*, brief: str, status: str,
     try:
         cur = conn.execute(
             "INSERT INTO twin_tasks(work_type, audience, purpose,"
-            " work_type_raw, audience_raw, purpose_raw, brief, interpreted_intent,"
+            " work_type_raw, audience_raw, purpose_raw, project, project_raw,"
+            " brief, interpreted_intent,"
             " deliverable_md, todos, status, reason, client, agent_id,"
             " persona_version, created_at, parent_task_id, iteration, revision_reason,"
             " available_tools, deliverable_copied)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (code("work_type"), code("audience"), code("purpose"),
              str((dims.get("work_type") or {}).get("raw") or ""),
              str((dims.get("audience") or {}).get("raw") or ""),
              str((dims.get("purpose") or {}).get("raw") or ""),
+             code("project"),  # v0.9 存裸码（D4），注入时拼 proj-{code} 哨兵
+             str((dims.get("project") or {}).get("raw") or "") or None,
              brief, interpreted_intent, deliverable_md or "",
              json.dumps(session_todos or [], ensure_ascii=False), status,
              (reason or "").strip() or None,

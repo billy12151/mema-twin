@@ -106,7 +106,8 @@ def validate_code_segment(value: str) -> str:
     """canonical code 会进文件路径（prompts/<code>/）、meta 键与 hint 内嵌的
     调用示例：白名单字符集（轮2 P3-1/P3-2）。aud- 前缀保留给受众画像伪类型
     （v0.3.6 AR-1）；pb- 前缀保留给 playbook 键空间（v0.4）：真类型不许伪装。
-    v0.8.0：glb 保留码给个人偏好层（单例，scope=global 写入）。"""
+    v0.8.0：glb 保留码给个人偏好层（单例，scope=global 写入）。
+    v0.9：proj- 前缀保留给项目规矩哨兵键空间（scope=project 写入）。"""
     v = (value or "").strip()
     if not v or len(v) > 64 or not _CODE_RE.match(v):
         raise ValueError(f"unsafe code segment: {value!r}（仅允许字母/数字/下划线/连字符）")
@@ -114,6 +115,10 @@ def validate_code_segment(value: str) -> str:
         raise ValueError(f"保留前缀：{value!r}（aud- 专属受众画像伪类型，不可作普通 code）")
     if v.startswith("pb-"):
         raise ValueError(f"保留前缀：{value!r}（pb- 专属 playbook 键空间，不可作普通 code）")
+    if v.startswith("proj-"):
+        raise ValueError(f"保留前缀：{value!r}（proj- 专属项目规矩哨兵键空间，不可作普通 code；"
+                         "项目规矩用 twin(action=\"write\", data={\"scope\": \"project\","
+                         " \"project\": \"<清单内项目名>\"}) 写入）")
     if v == "glb":
         raise ValueError("保留码：glb（专属个人偏好层，不可作普通工种 code；"
                          "个人偏好用 twin(action=\"write\", data={\"scope\": \"global\"}) 写入）")
@@ -298,6 +303,16 @@ def _migrate(conn: sqlite3.Connection, key: str) -> None:
             except sqlite3.OperationalError as e:
                 if "duplicate column" not in str(e).lower():
                     raise
+        # v0.9 项目规矩维度（mema #1796）：project 列存裸码（mini_clash），
+        # project_raw 存用户/预匹配命中名原文——注入时拼 proj-{code} 哨兵，
+        # 存裸码防 proj-proj- 双拼（方案 §1.3 D4）
+        for col in ("project", "project_raw"):
+            if col not in task_cols:
+                try:
+                    conn.execute(f"ALTER TABLE twin_tasks ADD COLUMN {col} TEXT")
+                except sqlite3.OperationalError as e:
+                    if "duplicate column" not in str(e).lower():
+                        raise
         # 沉淀门部署水位：sediment_silent 统计只看门后增量——历史存量从未过门、
         # 绝大多数两源皆空，无水位则夜报首晚起夜夜误报。一次性写入，已存在则不动
         # （重复迁移不前移水位）。【放置约束】必须在 if has_tasks: 块内——合法性
@@ -439,9 +454,34 @@ def append_alias(conn: sqlite3.Connection, kind: str, code: str, alias: str,
     # v0.8.0：保留码/前缀不得作别名挂到真工种——否则 task_start/write 传
     # "glb"/"aud-x" 会被归一劫走到别处，绕过五入口对 glb 的字面短路
     # （#1748 WS8 评审 ④ 先例：append_alias 不经 validate_code_segment）
-    if a == "glb" or a.startswith(("aud-", "pb-")):
-        raise ValueError(f"别名 {a!r} 是保留码/前缀（个人偏好层/受众画像/playbook），"
+    # v0.9：proj- 同款守卫（项目规矩哨兵键空间，防别名劫走）
+    if a == "glb" or a.startswith(("aud-", "pb-", "proj-")):
+        raise ValueError(f"别名 {a!r} 是保留码/前缀（个人偏好层/受众画像/playbook/项目规矩），"
                          "不可映射到普通工种")
+    if kind == "project":
+        # v0.9（D6/R2 对抗 P1-6）：project 别名与全部既有 code/zh/aliases 做
+        # casefold 等价撞检——normalize 全 casefold 匹配，双行候选会让解析按
+        # 行序漂移注错项目（map 路径是 canonicalize 之外唯一进别名的口，
+        # append_alias 精确比对拦不住大小写变体）。本 code 行也查：与自身既有
+        # alias 仅大小写差异的重复变体同样拒（防别名表脏重复）。
+        acf = "".join(a.casefold().split())
+        for row in conn.execute(
+                "SELECT code, label_zh, aliases FROM twin_types"
+                " WHERE type_kind=? AND status='active'", (kind,)).fetchall():
+            same = row["code"] == code
+            sides = {"".join(str(row["code"]).strip().casefold().split()),
+                     "".join(str(row["label_zh"]).strip().casefold().split())}
+            for ex in json.loads(row["aliases"] or "[]"):
+                sides.add("".join(str(ex).strip().casefold().split()))
+            if acf in sides:
+                if same:
+                    raise ValueError(
+                        f"别名 {a!r} 与 {kind}/{row['code']} 已有别名仅大小写/空格差异"
+                        "——归一按 casefold 等价，挂了也是脏重复，拒")
+                raise ValueError(
+                    f"别名 {a!r} 与 {kind}/{row['code']} 的正名/别名仅大小写/空格差异"
+                    "——归一按 casefold 匹配会双行漂移，不可挂；请换可区分的写法或改用"
+                    " resolve(map) 归到该已有值")
     # 对抗 review#7：同一别名不允许挂到第二个 canonical——否则归一结果由行序决定，
     # 用户后一次治理会静默推翻前一次
     for row in conn.execute(
@@ -470,6 +510,18 @@ def add_canonical(conn: sqlite3.Connection, kind: str, code: str, zh: str,
     zh = (zh or "").strip()
     if not zh:
         raise ValueError("canonicalize 需要 code 与 zh")
+    # v0.9（R1 P1-7）：别名逐条过 append_alias 同款守卫（路径字符+保留前缀）——
+    # canonicalize 的 aliases（含自动首别名 raw）此前零校验，"glb"/"proj-x" 挂进
+    # 别名表会被 normalize 归一劫走到别处（#1748 WS8 同款洞的扩宽面）
+    for a in (aliases or []):
+        a = str(a).strip()
+        if not a:
+            continue
+        if "/" in a or "\\" in a or ".." in a:
+            raise ValueError(f"别名含路径字符，拒绝建档：{a!r}（请改用 reject）")
+        if a == "glb" or a.startswith(("aud-", "pb-", "proj-")):
+            raise ValueError(f"别名 {a!r} 是保留码/前缀（个人偏好层/受众画像/playbook/"
+                             "项目规矩），不可作新值的别名")
     # domain 归一（轮2 对抗 P2-1）：strip+压平内部空白——F4 同域匹配按精确相等，
     # 前导空格/换行会让该工种与其域静默失联（借入借出双双失明），无任何告警
     domain = " ".join((domain or "").split())

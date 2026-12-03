@@ -291,9 +291,12 @@ def test_taxonomy_kind_array_and_all_and_compact():
     assert all(it["kind"] == "work_type"
                for it in r["kinds"]["work_type"]["types"])
     r2 = pref_actions._action_taxonomy({"kind": "all", "compact": True})
-    assert r2["ok"] and set(r2["kinds"]) == set(["work_type", "audience", "purpose"])
+    # v0.9：KINDS 扩 project（清单起步为空，all 自动带出）
+    assert r2["ok"] and set(r2["kinds"]) == {"work_type", "audience", "purpose", "project"}
     it = r2["kinds"]["work_type"]["types"][0]
-    assert set(it) == {"code", "zh", "aliases", "kind"}
+    # v0.9：compact 附 description 前 60（拍板3 选码说明面）——有说明的条目才带键
+    assert {"code", "zh", "aliases", "kind"} <= set(it)
+    assert "description" not in it or len(it["description"]) <= 60
     assert isinstance(it["aliases"], list) and len(it["aliases"]) <= 5
     # 数组传单元素也走 kinds 形状（形状跟随输入类型）
     r3 = pref_actions._action_taxonomy({"kind": ["purpose"]})

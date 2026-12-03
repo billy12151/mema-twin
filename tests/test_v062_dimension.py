@@ -52,7 +52,9 @@ def test_d1_taxonomy_full_has_desc_compact_not():
     full = _t("taxonomy", {"kind": "work_type"})
     assert all(t.get("description") for t in full["types"][:5])
     compact = _t("taxonomy", {"kind": "work_type", "compact": True})
-    assert all("description" not in t for t in compact["types"])
+    # v0.9：compact 附 description 前 60（拍板3）——有说明的条目带键且 ≤60
+    assert all("description" not in t or len(t["description"]) <= 60
+               for t in compact["types"])
 
 
 # ---- D2 gate 全量+说明+similar ----

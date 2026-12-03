@@ -138,6 +138,7 @@ def _same_text_copies(conn, exclude_id: int, content: str) -> list[dict] | None:
     rows = conn.execute(
         "SELECT memory_id, work_type, audience, subject, content FROM twin_evidence"
         " WHERE status IN ('uncompiled','compiled') AND work_type != 'glb'"
+        " AND work_type NOT LIKE 'proj-%'"  # v0.9：项目规矩不参与跨桶同文比对（拍板1）
         " AND memory_id != ?"
         " AND LENGTH(content) BETWEEN ? AND ?"
         " ORDER BY memory_id DESC LIMIT ?",
@@ -240,17 +241,37 @@ def _action_write(data: dict) -> dict:
     # v0.8.0：scope=global 表示"owner 个人对产出物的偏好"（§1 定义：与受众正交、
     # 优先级最低）——三维度全部可省，落到 glb 证据行
     scope = data.get("scope")
-    if scope is not None and scope not in ("audience", "global"):
+    if scope is not None and scope not in ("audience", "global", "project"):
         return {"ok": False, "error": "invalid_input", "field": "scope",
-                "reason": "scope 仅接受 audience（受众级偏好）或 global（个人偏好）；"
-                          "普通类型偏好不要传"}
+                "reason": "scope 仅接受 audience（受众级偏好）、global（个人偏好）或 "
+                          "project（项目规矩）；普通类型偏好不要传"}
     audience_scoped = scope == "audience"
     global_scoped = scope == "global"
+    project_scoped = scope == "project"
+    # v0.9 互斥硬门（方案 §2.1）：一条证据只落一层。各路径 kinds 循环不含
+    # 不属于它的维度，静默忽略不行（R2 对抗 P1-1：普通路径漏查会让项目规矩
+    # 静默落成工种证据）——统一显式打回。
+    _DIM_KINDS = ("work_type", "audience", "purpose")
+    raw_project = str(data.get("project") or "").strip()
+    if project_scoped:
+        for kind in _DIM_KINDS:
+            if str(data.get(kind) or "").strip():
+                return {"ok": False, "error": "invalid_input", "field": kind,
+                        "reason": "项目规矩不带其他维度——工种/受众/用途与项目正交；"
+                                  "若这条依赖工种或受众，它不是项目规矩"}
+    else:
+        if raw_project:
+            return {"ok": False, "error": "invalid_input", "field": "project",
+                    "reason": ("个人偏好不带项目维度——换项目仍成立的才是个人偏好"
+                               if global_scoped else
+                               "写项目规矩用 twin(action=\"write\", data={\"scope\":"
+                               " \"project\", \"project\": \"<清单内项目名>\"})")}
     if global_scoped:
         # 个人偏好不带维度（owner 定义：与给谁看、做什么无关）。紧跟 scope 解析、
-        # 先于 task_id 查库（R2-甲 D2）；strip 后非空才算传了；按 KINDS 顺序取
-        # 第一个非空维度作 field
-        for kind in taxonomy.KINDS:
+        # 先于 task_id 查库（R2-甲 D2）；strip 后非空才算传了。
+        # v0.9：字面三维度元组，不随 taxonomy.KINDS 扩容（D1——否则 project
+        # 缺席键会被 :329 直取 KeyError，R1 P0-1 deploy 级）
+        for kind in _DIM_KINDS:
             if str(data.get(kind) or "").strip():
                 return {"ok": False, "error": "invalid_input", "field": kind,
                         "reason": "个人偏好不带维度——与给谁看、做什么无关；"
@@ -263,6 +284,7 @@ def _action_write(data: dict) -> dict:
                           "twin(action=\"write\", data={\"scope\": \"global\"})（不带维度）"}
     required = (() if global_scoped else
                 ("audience", "purpose") if audience_scoped
+                else ("project",) if project_scoped
                 else ("work_type", "audience", "purpose"))
     # 任务上下文维度继承（#959，v0.3.10）：改稿/返工现场沉淀偏好时，缺省维度沿用
     # 所属任务行的三维度——task_start 建档时已过归一门（canonical code），重复重判
@@ -322,8 +344,13 @@ def _action_write(data: dict) -> dict:
     misses: list[dict] = []
     try:
         # v0.8.0：个人偏好无维度可归一（必填集为空，kinds=()）
+        # v0.9（D1/R1 P0-1）：四态全部字面元组——普通路径绝不引用 taxonomy.KINDS，
+        # 否则 KINDS 扩 project 后 data["project"] 直取 KeyError → 每笔普通
+        # write internal_error（test_write_strips_twin_namespace_tags 实证复现）
         kinds = (() if global_scoped else
-                 ("audience", "purpose") if audience_scoped else taxonomy.KINDS)
+                 ("audience", "purpose") if audience_scoped else
+                 ("project",) if project_scoped else
+                 ("work_type", "audience", "purpose"))
         for kind in kinds:
             # 归一门（v0.3.8）：未命中不落库——收集后整笔打回
             r = normalize.normalize_value(kind, str(data[kind]), conn,
@@ -351,6 +378,37 @@ def _action_write(data: dict) -> dict:
         dims["work_type"] = {"ok": True, "kind": "work_type", "raw": "(个人偏好)",
                              "code": store.GLOBAL_CODE, "label_zh": "个人偏好",
                              "matched_by": "global_scope"}
+    elif project_scoped:
+        # v0.9 项目规矩落 proj-{code} 哨兵（mema #1796）。六键全补——
+        # _evidence_values._code() 以 ok 为闸，缺 ok 会让 work_type 落 NULL
+        # 全链静默失效（R1 P1-1）。dims["project"] 已由归一循环填好，勿覆盖。
+        dims["work_type"] = {"ok": True, "kind": "work_type",
+                             "raw": f"(项目规矩:{dims['project'].get('raw')})",
+                             "code": store.project_code(dims["project"]["code"]),
+                             "label_zh": dims["project"].get("label_zh"),
+                             "matched_by": "project_scope"}
+        # 条件化对比确认（拍板5，D10）：raw 与 code casefold 直等=精确正名命中；
+        # 别名/模糊命中或清单有近似名 → 附 similar_note 提示对比，精确命中只回显
+        _pc = dims["project"]["code"]
+        _precise = raw_project.casefold() == _pc.strip().casefold()
+        conn2 = db.connect()
+        try:
+            _rows = db.type_rows(conn2, "project")
+        finally:
+            conn2.close()
+        _sim = normalize.similar_values(
+            raw_project, [{"code": r["code"], "zh": r["label_zh"]} for r in _rows
+                          if r["code"] != _pc])
+        if not _precise or _sim:
+            _near = "、".join(s["zh"] for s in _sim[:3])
+            note = f"已写入项目「{dims['project'].get('label_zh')}」"
+            if _near:
+                note += f"，清单存在近似项（{_near}）——请对比 description 确认没写错桶"
+            elif not _precise:
+                note += "（经别名命中）——请确认解析到了预期项目"
+            out_project_note = note
+        else:
+            out_project_note = None
     # v0.5.0 本地化（#1604）：偏好本体直写 twin_evidence（词法去重 + 本地发号，
     # 事务在 db.add_local_evidence 内）。tags 前缀家族（twin:/twin-preference）
     # 是 mema 桶行的维度外化物，自持库维度就在行上不再需要；user_tags 与
@@ -361,6 +419,7 @@ def _action_write(data: dict) -> dict:
         f"受众级偏好：{dims['audience'].get('label_zh') or dims['audience'].get('raw')}"
         if audience_scoped
         else "个人偏好" if global_scoped
+        else f"项目规矩：{dims['project'].get('label_zh') or dims['project'].get('raw')}" if project_scoped
         else f"工作偏好：{dims['work_type'].get('raw')}"))
     # v0.5.1：调用方宿主标识随证据行落库（此前只喂审计，证据行没有归因；
     # 页面「写入方」显示的就是这个值）。http 头存在时头是权威，见 identity。
@@ -377,6 +436,9 @@ def _action_write(data: dict) -> dict:
         if inherited:
             # 继承透明面：哪些维度来自任务行（显式传入的不在此列）
             out["dims_inherited"] = inherited
+        if project_scoped and out_project_note:
+            # 条件化对比确认（拍板5）：别名/模糊命中或近似名在场才附；精确命中只回显
+            out["project_similar_note"] = out_project_note
         # v0.6.2 D5 孤儿票提示（插桩在 dup 分支前，两路共用——R1 P2-6）：同宿主
         # 此前被拒的写入若与本次正文相似，疑似已被本次（维度合法化后）取代——
         # 提示 Agent 显式 reject 关票，服务端不自动关（作废动作归 Agent）
@@ -388,8 +450,9 @@ def _action_write(data: dict) -> dict:
                 "resolve(reject) 关闭。先核对 type_kind/raw_value 是否属本次被拒"
                 "写入的维度：不同维度的挂票可能是另一笔未完成写入，勿盲目 reject")
         if res["duplicate"]:
-            out["note"] = ("同类型已存在内容完全相同的偏好（词法去重命中），本次未重复"
-                           "写入；本响应即幂等成功，请勿重试、也无需改写")
+            out["note"] = (f"{'该项目' if project_scoped else '同类型'}已存在内容完全相同的"
+                           "偏好（词法去重命中），本次未重复写入；本响应即幂等成功，"
+                           "请勿重试、也无需改写")
             return out
         # S7 相似提示（软通道，不拦截）：库里有字面相似的既有偏好时递给 Agent
         # 自裁——相似≠重复，服务端不判语义（v0.5.0 拍板），是否 void 新写的由
@@ -430,9 +493,9 @@ def _action_write(data: dict) -> dict:
                 out["glb_echo"] = glb_hit
                 out["glb_echo_guidance"] = (
                     f"个人偏好层已有同条（memory_id={glb_hit['memory_id']}）——"
-                    "若是同一条偏好，勿重复沉淀到工种层（void 本条或让它留在原处，"
-                    "经 owner 确认）")
-        if not global_scoped:
+                    f"若是同一条偏好，勿重复沉淀到{'项目' if project_scoped else '工种'}层"
+                    "（void 本条或让它留在原处，经 owner 确认）")
+        if not global_scoped and not project_scoped:
             # W3 跨工种扇出提示（软提示不拦截）。插入点必须在 wt_code 赋值之后：
             # 两个分支都要用，放 if audience_scoped 之后会在普通写入分支引用未定义名
             # （NameError 穿出工具面——方案轮 1 P0 实锤）。duplicate=true 已提前返回，
@@ -485,6 +548,23 @@ def _action_write(data: dict) -> dict:
                     "该受众有新证据时，夜间任务会重抽象其画像，"
                     "对该受众的任何任务开工时自动带上")
             if not _seen_hint(client_id, wt_code, None):
+                out["hint"] = hint
+        elif project_scoped:
+            # v0.9 项目专用 hint（R2 对抗 P3-1：普通 else 臂「已有 persona prompt」
+            # 话术失真，会诱导错误动作预期）
+            _act = store.get_active(conn, wt_code)
+            _ver = _act.get("version") if _act else None
+            if _ver is not None:
+                hint = (f"项目「{dims['project'].get('label_zh')}」已有规矩 v{_ver}；"
+                        "本次已入池未编译——夜编项目支线会自动编入，开工注入下次生效")
+            else:
+                _n = len(db.uncompiled_evidence(conn, wt_code))
+                hint = (f"项目「{dims['project'].get('label_zh')}」尚无编译版规矩"
+                        f"（未编译 {_n} 条）——可 twin(action=\"compile\", "
+                        f"data={{\"work_type\": \"{wt_code}\"}}) 生成 v1，"
+                        "或等夜编项目支线统一处理")
+            hint += "；项目规矩优先级：低于你当场的指示，高于 persona/受众/个人偏好"
+            if not _seen_hint(client_id, wt_code, _ver):
                 out["hint"] = hint
         else:
             active = store.get_active(conn, dims["work_type"]["code"])
@@ -650,7 +730,9 @@ def _global_candidates(conn) -> list[list[dict]] | None:
     rows = conn.execute(
         "SELECT memory_id, work_type, audience, subject, content FROM twin_evidence"
         " WHERE status IN ('uncompiled','compiled') AND work_type IS NOT NULL"
-        " AND work_type != 'glb' AND TRIM(content) != ''"
+        " AND work_type != 'glb' AND work_type NOT LIKE 'proj-%'"
+        # v0.9：项目规矩不参与跨工种同文候选（拍板1——永不建议升格 global/工种）
+        " AND TRIM(content) != ''"
         " ORDER BY memory_id DESC LIMIT 5001").fetchall()
     if len(rows) > 5000:
         return None  # 超窗：省略键优于看似完整的半扫清单（IR-1 必须修#1）
@@ -722,13 +804,20 @@ def _action_status(data: dict) -> dict:
         rows = [keep[wt] for wt in order]
         versions: dict = {}
         audience_profiles: dict = {}
+        project_profiles: dict = {}  # v0.9：项目规矩产物（proj- 哨兵，独立可见面）
         glb_row: dict | None = None  # v0.8.0：个人偏好层单例（不进 prompts 桶）
         for r in rows:
             if r["work_type"] == store.GLOBAL_CODE:
                 glb_row = r
                 continue
             aud = store.split_audience_profile(r["work_type"])
-            bucket = audience_profiles if aud is not None else versions
+            proj = store.split_project(r["work_type"])
+            if aud is not None:
+                bucket, limit = audience_profiles, templates.BUDGET_AUD_CHARS
+            elif proj is not None:
+                bucket, limit = project_profiles, templates.BUDGET_PROJECT_CHARS
+            else:
+                bucket, limit = versions, templates.BUDGET_TYPE_CHARS
             v = bucket.setdefault(r["work_type"],
                                   {"work_type": r["work_type"], "active": None, "versions": []})
             item = dict(r)
@@ -738,9 +827,7 @@ def _action_status(data: dict) -> dict:
             if r["status"] == "active":
                 v["active"] = r["version"]
                 # 硬预算可见面（v0.3.7）：active 正文体积与超预算标记（常显不打扰；
-                # 预算的强制力在编译规则，机器不拦）。v0.8.0 三桶三分
-                limit = (templates.BUDGET_AUD_CHARS if aud is not None
-                         else templates.BUDGET_TYPE_CHARS)
+                # 预算的强制力在编译规则，机器不拦）。v0.8.0 三桶三分；v0.9 project 桶
                 v["size_chars"] = size
                 v["over_budget"] = size > limit
         pending = db.list_pending(conn)
@@ -785,6 +872,30 @@ def _action_status(data: dict) -> dict:
                 "version": _gver, "status": glb_row["status"],
                 "size_chars": size, "evidence_count": _gec,
                 "over_budget": size > templates.BUDGET_GLB_CHARS}
+        # v0.9 项目规矩可见面（仿 global_rules 节；全空不出键；int 归一同款）
+        if project_profiles:
+            projects_out: dict = {}
+            for pcode, prof in project_profiles.items():
+                bare = store.split_project(pcode)
+                ev_n = len(db.alive_evidence(conn, pcode))
+                act = None
+                for vr in prof["versions"]:
+                    if vr.get("version") == prof.get("active"):
+                        act = vr
+                        break
+                try:
+                    _pver = int(prof["active"]) if prof.get("active") is not None else None
+                except (TypeError, ValueError):
+                    _pver = None
+                projects_out[bare] = {
+                    "version": _pver,
+                    "status": (act or {}).get("status"),
+                    "size_chars": (act or {}).get("size_chars", 0),
+                    "evidence_count": ev_n,
+                    "over_budget": ((act or {}).get("size_chars", 0)
+                                    > templates.BUDGET_PROJECT_CHARS),
+                }
+            out["projects"] = projects_out
         cands = _global_candidates(conn)
         if cands is not None:
             out["global_candidates"] = cands
@@ -820,6 +931,22 @@ def _action_status(data: dict) -> dict:
                            "voided": voided if isinstance(voided, list) else []})
     if stale_list:
         out["persona_stale"] = stale_list
+    # v0.9 项目规矩条款作废待重编（stale_meta_key 单点映射；键缺席即空，
+    # 口径同 persona_stale；裸码出键——R2 复核 R7）
+    proj_stale_list = []
+    for key, raw in sorted(flow.list_meta("project_stale:").items()):
+        try:
+            rec = json.loads(raw)
+        except (ValueError, TypeError):
+            rec = {}
+        if not isinstance(rec, dict):
+            rec = {}
+        voided = rec.get("voided")
+        proj_stale_list.append({"project": key[len("project_stale:proj-"):],
+                                "at": rec.get("at"),
+                                "voided": voided if isinstance(voided, list) else []})
+    if proj_stale_list:
+        out["project_stale"] = proj_stale_list
     # v0.7.6 WS3b：晨报建议作废待裁清单（latest compile 权威；void 自动剔除条目；
     # version 供 owner 对照 active 版本识别旧清单；IR-1#3：version≠active 时
     # outdated=true 显式标注「清单属旧版」，并发替换错位不用人眼比对）
@@ -882,8 +1009,14 @@ def _action_get(data: dict) -> dict:
     # 延迟 import——顶层会成环（pref → task → compile → pref，2026-11-09 实测）
     from . import task_actions
     wt = str(data.get("work_type") or "").strip()
-    if not wt:
-        return {"ok": False, "error": "invalid_input", "field": "work_type", "reason": "required"}
+    proj_name = str(data.get("project") or "").strip()
+    if bool(wt) == bool(proj_name):
+        return {"ok": False, "error": "invalid_input", "field": "project",
+                "reason": ("work_type 与 project 二选一（单目一次只读一个）"
+                           if wt else
+                           "work_type 或 project 必传其一")}
+    if proj_name:
+        return _get_project(proj_name, data)
     version = _coerce_version_field(data)
     if version is False:
         return {"ok": False, "error": "invalid_input", "field": "version",
@@ -966,6 +1099,81 @@ def _action_get(data: dict) -> dict:
     return out
 
 
+def _get_project(proj_name: str, data: dict) -> dict:
+    """v0.9 项目规矩只读通道（mema #1796 做件5，方案 §3.4）：project=清单内名
+    （code/中文名/别名精确命中，与 task_start 归一同构）→ proj-{code} 哨兵键读
+    active/历史。打回只读不落票据。"""
+    from . import task_actions
+    version = _coerce_version_field(data)
+    if version is False:
+        return {"ok": False, "error": "invalid_input", "field": "version",
+                "reason": f"invalid version: {data.get('version')!r}"}
+    conn = db.connect()
+    try:
+        rows = db.type_rows(conn, "project")
+        hit = None
+        want = proj_name.casefold()
+        for r in rows:
+            cands = [str(r["code"]), str(r["label_zh"])] + list(r.get("aliases") or [])
+            if any(want == str(c).strip().casefold() for c in cands if str(c).strip()):
+                hit = r
+                break
+        if hit is None:
+            return {"ok": False, "error": "invalid_input", "field": "project",
+                    "reason": (f"unknown project: {proj_name!r}——只读动作打回不落票；"
+                               "清单见 all_values"),
+                    "all_values": normalize.all_values("project", conn)}
+        code = store.project_code(hit["code"])
+        if version is not None:
+            rec = store.get_version(conn, code, version)
+            if rec is None:
+                # IR1 对抗 P2-2：版本不存在≠项目没规矩——项目可能有 active 版，
+                # 误用「没规矩」话术会让调用方跳过取用
+                act = store.get_active(conn, code)
+                if act is not None:
+                    return {"ok": False, "error": "not_found",
+                            "reason": (f"{code} 不存在版本 v{version}（当前 active="
+                                       f"v{act.get('version')}）——不带 version 调 "
+                                       "get 可取 active 全文；镜像降级状态版本化"
+                                       "读取不可用")}
+        else:
+            rec = store.get_active(conn, code)
+        n_uncompiled = len(db.uncompiled_evidence(conn, code))
+    finally:
+        conn.close()
+    out: dict = {"ok": True, "work_type": code, "project": hit["code"],
+                 "project_zh": hit["label_zh"]}
+    if rec:
+        out.update({k: rec[k] for k in ("version", "prompt_md", "source_memory_ids",
+                                        "status") if k in rec.keys()})
+        if version is None:
+            out["project_rules_version"] = _version_int_or_none(rec.get("version"))
+            out.update(task_actions._project_stale_notice(
+                hit["code"], out["project_rules_version"]))
+            # IR1 线2 P1-2：active 分支附未编译增补（help/README 双面承诺；
+            # glb 读通道同构——「写完到夜编前」的可见性载体）
+            out.update(task_actions._project_supplement_payload(hit["code"], rec))
+    else:
+        out["prompt_md"] = None
+        if n_uncompiled:
+            supp = task_actions._project_supplement_payload(hit["code"], None)
+            out.update(supp)
+            out["hint"] = ("该项目尚无编译版规矩，以上增补即已沉淀的项目规矩原文，"
+                           "按其执行；可 compile(work_type=\"" + code + "\") 生成 v1")
+        else:
+            out["hint"] = ("该项目还没有沉淀规矩——task_start 传 project 建档时"
+                           "自动注入；沉淀走 write(scope=\"project\")。两键缺席=没规矩"
+                           "不是出错，照常开工")
+    return out
+
+
+def _version_int_or_none(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
 def _coerce_version_field(data: dict):
     """version 参数矫正（#905-④，get 用）：int / 数字串，≥1、≤2^63-1；
     缺省返回 None，脏值返回 False 由调用方组 invalid_input（口径同 rollback 内联版）。"""
@@ -1018,7 +1226,7 @@ def _action_taxonomy(data: dict) -> dict:
         return {"ok": False, "error": "invalid_input", "field": "kind",
                 "reason": f"expected one of {taxonomy.KINDS}（或数组/'all'），收到 "
                           f"{bad or kind_raw!r}——数组元素是 kind 名（work_type/"
-                          "audience/purpose），不是工种 code；查某工种的枚举清单"
+                          "audience/purpose/project），不是工种 code；查某工种的枚举清单"
                           "用 kind='work_type'"}
     seen: set = set()
     kinds = [k for k in kinds if not (k in seen or seen.add(k))]
@@ -1053,8 +1261,14 @@ def _action_taxonomy(data: dict) -> dict:
                     except ValueError:
                         raw = []
                 aliases = list(raw)[:5] if isinstance(raw, list) else []
-                out_items.append({"code": it["code"], "zh": it["zh"],
-                                  "aliases": aliases})
+                # v0.9：compact 附 description 前 60（拍板3——近似名项目如
+                # 「金营/金营二期」靠说明选对，砍掉会让选码视野失明；承诺面
+                # help/SKILL/README 三处同文「+description 前 60」）
+                desc = str(it.get("description") or "")[:60]
+                item_out = {"code": it["code"], "zh": it["zh"], "aliases": aliases}
+                if desc:
+                    item_out["description"] = desc
+                out_items.append(item_out)
             return out_items
         return items
 
@@ -1146,23 +1360,42 @@ def _resolve_ticket(conn, pid, decision, code, new_type,
         nt = new_type or {}
         if not isinstance(nt, dict):
             return {"ok": False, "error": "invalid_input", "field": "new_type",
-                    "reason": "new_type 必须是对象 {code,zh,en,domain,description?}"}
+                    "reason": "new_type 必须是对象 {code,zh,en,domain,description?,aliases?}"}
         desc = str(nt.get("description") or "")
         if len(desc) > 200:
             return {"ok": False, "error": "invalid_input", "field": "new_type.description",
                     "reason": f"description 超出 200 字符上限（收到 {len(desc)}）"}
+        # v0.9（mema #1796 拍板3）：project kind 建档强制必填项目说明——
+        # 说明进清单渲染供选对（近似名项目如「金营/金营二期」靠它区分）
+        if kind == "project" and not desc.strip():
+            return {"ok": False, "error": "invalid_input", "field": "new_type.description",
+                    "reason": "project 建档必须带项目说明 description（≤200 字符）——"
+                              "进清单渲染供选码，近似名项目靠它区分"}
+        # v0.9（拍板④）：建档顺带收全名/常用简称进 aliases（1..10），与自动
+        # 首别名 [raw] 合并去重；守卫在 db.add_canonical 内逐条过（R1 P1-7）
+        nt_aliases_raw = nt.get("aliases")
+        if nt_aliases_raw is not None and not isinstance(nt_aliases_raw, list):
+            return {"ok": False, "error": "invalid_input", "field": "new_type.aliases",
+                    "reason": "aliases 必须是字符串列表（1..10 条）"}
+        nt_aliases = [str(a).strip() for a in (nt_aliases_raw or []) if str(a).strip()]
+        if len(nt_aliases) > 10:
+            return {"ok": False, "error": "invalid_input", "field": "new_type.aliases",
+                    "reason": f"aliases 超出 10 条上限（收到 {len(nt_aliases)}）"}
+        merged_aliases = list(dict.fromkeys([raw] + nt_aliases))
         # v0.6.2 D3 相似确认门：与批量预扫共用同一 helper（R1 P1-4：单条/预扫
         # 两份逻辑漂移导致批量别名撞检破洞——预扫放行、门内命中=整批回滚）
         new_code = str(nt.get("code") or "").strip()
         new_zh = str(nt.get("zh") or "").strip()
         gate = _canonicalize_similar_gate(conn, kind, new_code, new_zh,
-                                          confirm=confirm)
+                                          confirm=confirm,
+                                          new_aliases=merged_aliases,
+                                          casefold_block=(kind == "project"))
         if gate is not None:
             gate["all_values"] = normalize.all_values(kind, conn)
             return gate
         try:
             db.add_canonical(conn, kind, new_code, new_zh, str(nt.get("en") or ""),
-                             str(nt.get("domain") or ""), [raw], commit=commit)
+                             str(nt.get("domain") or ""), merged_aliases, commit=commit)
             if desc:
                 conn.execute(
                     "UPDATE twin_types SET description=? WHERE type_kind=? AND code=?",
@@ -1204,13 +1437,52 @@ def _resolve_ticket(conn, pid, decision, code, new_type,
 
 
 def _canonicalize_similar_gate(conn, kind: str, new_code: str, new_zh: str,
-                               confirm: bool) -> dict | None:
+                               confirm: bool, new_aliases: list[str] | None = None,
+                               casefold_block: bool = False) -> dict | None:
     """D3 相似确认门（单条与批量预扫共用，R1 P1-4）：新 code/zh 对既有值
     difflib（quick 0.75/ratio≥0.82，S7 同款常量）+ 既有正名/别名精确撞检
     （短串 difflib 不可靠——「老板」vs「直属上级」ratio 0.28，R1 P2-2）。
     命中且未 confirm → 打回 validation_failed（require_confirm+similar）；
-    None=放行。注意 similar 列出的是**被撞的既有码**（非新值）。"""
+    None=放行。注意 similar 列出的是**被撞的既有码**（非新值）。
+
+    v0.9 project kind（casefold_block=True，方案 §2.3 D6/R2 对抗 P2-3）：
+    casefold 等价撞检**独立于 confirm 旁路之前**返回——confirm=true 一击
+    穿透也打回（实测 difflib 对 "Mini_Clash" vs "mini_clash" ratio≈0.80<0.82，
+    fuzzy 门检不出；normalize 全 casefold 匹配，双行必然解析漂移注错项目）。
+    遍历 new_code/new_zh/new_aliases 对既有 code/zh/aliases 全组合，不复用
+    单探针 probe（new_zh 在场时 new_code 的大小写变体不被检出）。"""
     existing = normalize.all_values(kind, conn)
+    if casefold_block:
+        def _cf(s: str) -> str:
+            return "".join(str(s or "").strip().casefold().split())
+        new_sides = [new_code, new_zh] + list(new_aliases or [])
+        new_sides = [_cf(x) for x in new_sides if _cf(x)]
+        hits: list[dict] = []
+        hit_sides: list[str] = []
+        seen_codes: set[str] = set()
+        for v in existing:
+            existing_sides = [_cf(v["code"]), _cf(v["zh"])]
+            existing_sides += [_cf(a) for a in _kind_aliases(conn, kind, v["code"])]
+            for ns in new_sides:
+                if ns and ns in existing_sides:
+                    if v["code"] not in seen_codes:
+                        seen_codes.add(v["code"])
+                        hits.append({"code": v["code"], "zh": v.get("zh", ""),
+                                     "ratio": 1.0})
+                        # IR2 对抗 P3-3：提示串列出实际碰撞侧（撞的可能是 pending
+                        # raw 别名而非 code/zh——只显 code/zh 会误导排查方向）
+                        hit_sides.append(ns)
+                    break
+        if hits:
+            collided = hit_sides[0]
+            return {"ok": False, "error": "validation_failed",
+                    "similar": hits,
+                    "reason": (f"新值与现有值仅大小写/空格差异（撞面「{collided}」）——"
+                               "不可 confirm 通过（会建成双行，归一按行序漂移注错项目）；"
+                               "同一说法请改走 resolve(map) 归到已有值，或换一个可区分的"
+                               "code/中文名；map 也被拒（与自身行已有别名等价）时说明该"
+                               "写法已被覆盖——resolve(reject) 关票后用与清单一致的精确"
+                               "写法重写即可，无需新值")}
     probe = new_zh or new_code
     fuzzy = normalize.similar_values(probe, existing)
     fuzzy_codes = {v["code"] for v in fuzzy}
@@ -1276,22 +1548,38 @@ def _resolve_batch(tickets) -> dict:
                         "reason": f"tickets[{i}] 必须是对象", "failed_index": i}
             if t.get("decision") == "canonicalize":
                 row = conn.execute(
-                    "SELECT type_kind FROM twin_pending_values WHERE id=?",
+                    "SELECT type_kind, raw_value FROM twin_pending_values WHERE id=?",
                     (t.get("pending_id"),)).fetchone()
                 kind = row["type_kind"] if row else None
                 if kind is not None:
                     nt = t.get("new_type") or {}
                     # 与单条模式共用相似门 helper（R1 P1-4：预扫放行/门内命中
-                    # 的漂移会让批量别名撞检整批回滚）
+                    # 的漂移会让批量别名撞检整批回滚）。v0.9（IR1 线1 P2-2）：
+                    # 补齐 aliases/casefold_block 两参——project 大小写撞票进
+                    # confirm 预扫摘出，而非落步②整批回滚。
+                    # IR2 对抗 P2-1：预扫 new_sides 必须含 pending raw（canonicalize
+                    # 会把 raw 作首别名挂入——单条门传 merged_aliases，预扫漏 raw
+                    # 则 raw 侧撞票预扫放行、事务内绝对块命中 → 整批回滚殃及无辜票）
+                    _nt_al = nt.get("aliases")
+                    _nt_al = [str(a).strip() for a in _nt_al if str(a).strip()] \
+                        if isinstance(_nt_al, list) else []
+                    if row["raw_value"] and str(row["raw_value"]).strip():
+                        _nt_al = list(dict.fromkeys(
+                            _nt_al + [str(row["raw_value"]).strip()]))
                     gate = _canonicalize_similar_gate(conn, kind,
                                                       str(nt.get("code") or "").strip(),
                                                       str(nt.get("zh") or "").strip(),
-                                                      confirm=t.get("confirm") is True)
+                                                      confirm=t.get("confirm") is True,
+                                                      new_aliases=_nt_al,
+                                                      casefold_block=(kind == "project"))
                     if gate is not None:
                         gate.pop("all_values", None)  # 批量条目体积：全量在 required 顶层附一份
                         gate.update({"failed_index": i,
-                                     "pending_id": t.get("pending_id"),
-                                     "require_confirm": True})
+                                     "pending_id": t.get("pending_id")})
+                        # IR2 对抗 P3-2：casefold 绝对拒不可 confirm 通过——盖
+                        # require_confirm=true 会让顶层 guidance 诱导无效重试
+                        if "不可 confirm" not in gate.get("reason", ""):
+                            gate["require_confirm"] = True
                         confirm_required.append(gate)
                         continue
             runnable.append((i, t))
@@ -1391,9 +1679,13 @@ def _action_void(data: dict) -> dict:
     if (row["compiled_version"] is not None and wt
             and store.consumes_evidence(wt)):
         # v0.8.0：谓词接管（R1 P0——`==WORK_TYPE` 字面门会让 glb 作废不标 stale，
-        # 撤销的偏好继续恒注且无重编触发）；persona_stale:true 对 glb 同义
+        # 撤销的偏好继续恒注且无重编触发）；persona_stale:true 对 glb 同义。
+        # v0.9：proj- 行标 project_stale 键族+出 project_stale 响应键
         _mark_persona_stale(wt, n)
-        out["persona_stale"] = True
+        if store.split_project(wt) is not None:
+            out["project_stale"] = [store.split_project(wt)]
+        else:
+            out["persona_stale"] = True
     # v0.7.6 WS3a：跨类型传导——他类型 active persona 正文若引用本 id 的 src
     # 标注，衍生条款同样待重编（生产实锤 v25 引 comm_copy 证据 1018/1019 却
     # 永不触发重编）。画像/个人偏好层行不扫（画像走 audience_stale 计数差；
@@ -1473,9 +1765,11 @@ def _action_evidence(data: dict) -> dict:
             args.append(status)
         wt = str(data.get("work_type") or "").strip()
         if wt:
-            if wt == store.GLOBAL_CODE or wt.startswith(store.AUD_PREFIX):
-                # 受众伪类型证据行（work_type=aud-%）与个人偏好层行（glb）不过
-                # work_type 码解析（resolve 只收 work_type 类），直接列匹配
+            if (wt == store.GLOBAL_CODE or wt.startswith(store.AUD_PREFIX)
+                    or wt.startswith(store.PROJECT_PREFIX)):
+                # 受众伪类型证据行（work_type=aud-%）、个人偏好层行（glb）与项目
+                # 规矩行（proj-%，v0.9）不过 work_type 码解析（resolve 只收
+                # work_type 类），直接列匹配
                 where.append("work_type=?")
                 args.append(wt)
             else:
@@ -1509,11 +1803,23 @@ def _action_evidence(data: dict) -> dict:
     return {"ok": True, "count": len(items), "total": total, "items": items}
 
 
+def stale_meta_key(code: str) -> str:
+    """stale meta 键族单点映射（v0.9 D5，R1 P1-3）：真工种/glb → persona_stale:，
+    proj-{code} → project_stale:。submit 三处硬编码（compile_actions 阻尼旁路/
+    voided_src 回查/成功清键）与本函数统一走此处——散落硬编码会让 scheduled
+    project submit 的作废条款残留门失明（v0.7.6 WS3a 事故形态复发）。"""
+    if store.split_project(code) is not None:
+        return f"project_stale:{code}"
+    return f"persona_stale:{code}"
+
+
 def _mark_persona_stale(code: str, memory_id: int) -> None:
     """条款作废命中「曾入编译」的证据 → 标记该类型待重编（保守触发：宁可多编
-    一次，无 rollback 边界洞）。清除=该 code 成功落版（夜间自动重编为主路径）。"""
+    一次，无 rollback 边界洞）。清除=该 code 成功落版（夜间自动重编为主路径）。
+    v0.9：键名经 stale_meta_key 分派（proj- 行落 project_stale: 键族）。"""
     flow.ensure_schema()
-    raw = flow.get_meta(f"persona_stale:{code}")
+    key = stale_meta_key(code)
+    raw = flow.get_meta(key)
     try:
         rec = json.loads(raw)
     except (ValueError, TypeError):
@@ -1526,4 +1832,4 @@ def _mark_persona_stale(code: str, memory_id: int) -> None:
     if memory_id not in voided:
         voided.append(memory_id)
     rec.update({"at": db.now_iso(), "voided": voided})
-    flow.set_meta(f"persona_stale:{code}", json.dumps(rec, ensure_ascii=False))
+    flow.set_meta(key, json.dumps(rec, ensure_ascii=False))

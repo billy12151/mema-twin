@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.9.0] — 2026-12-03
+
+**宿主适配须知（Breaking）**：task_start 不再返回 `project_context_check` 常驻键（0.8.3 过渡机制退役）——项目规矩改 twin 原生维度注入；依赖该键做路由的自动化需改按 `project_rules_md`/`project_rules_supplement` 两键判读（两键缺席＝该项目还没有规矩）。
+
+项目规矩体系（mema #1796，owner 2026-12-03 拍板四条+补拍八条）：project 成为 twin 第四维度（个人/工种/受众/项目），每项目独立版本化编译产物，mema 与 gateway 零改动。
+
+### Added
+
+- **project 维度**：taxonomy 加 project kind（清单起步为空，canonicalize 人工授权逐个建立——**强制必填 description** ≤200 字符项目说明，可带 aliases 1..10 条收全名/简称；taxonomy compact 附 description 前 60）；write `scope="project"`+`project` 键（与 audience/global 三选一互斥，普通路径传 project 显式打回；归一门硬门+条件化对比确认 `project_similar_note`）；project kind canonicalize 大小写/空格等价撞检（命中不可 confirm 通过，防双行解析漂移）
+- **brief 词法预匹配**（task_start 未传 project 时）：清单全量词法扫描——全串子串 casefold、类别后缀剥离变体（项目/系统/工程/公司/平台）、包含消解取最长、零相似度铁律；唯一命中自动注入+落任务行（`matched_by:"brief_match"`）+置顶 `project_match_note`（含退出口）；多命中附 `project_match_candidates` 不阻塞；清单外零动作。resume/revise 支持 `project` 覆盖与 `project_clear=true` 清除
+- **原生注入**：task_start/task_resume/task_revise 注入 `project_rules_md`（编译版）或 `project_rules_supplement`（原文直注，帽 5 条/2000 字符）+`have_project_rules_version` 申报短路+`project_rules_stale_notice`；get 支持 `project=<名>` 按项目取规矩；注入序：受众→glb→project→persona→playbook；优先级口径：owner 当场指示 > 项目规矩 > persona/受众/global
+- **每项目独立编译**：compile/submit/rollback 支持 `work_type="proj-{code}"`（清单校验+灾难帽 20000；软帽 2000 字符单帽无条数帽；产物首行固定优先级让位句；隔离铁律永不编入 persona/受众/global）；void 项目证据→`project_stale` 键族→夜编重编（status 新增 `projects`/`project_stale` 节；backlog 加 project 桶与 stale 信号）
+- **夜编项目支线**：spec 加 2 calls（compile/submit proj，工种落版后受众画像前）；governance SKILL 同文
+- store 键空间第四 kind `project`（CODE_KINDS，consumes_evidence=True）；twin_tasks 加 project/project_raw 列（ALTER 幂等；存裸码防哨兵双拼）；task_evaluate 素材包渲染任务项目
+
+### Changed
+
+- glb 去 20 条帽（owner 拍板：字符才是注入面真度量，条数帽误伤多而小形态；`BUDGET_GLB_RULES` 删除，2000 字符帽与 20000 灾难帽不动）；历史版本段描述不改写
+- project_context_check 退役（见 Breaking）；help/SKILL×2/README/CHANGELOG/WRITE_GUIDANCE（服务端 write 指引）六面同文同步；分流判据旧句「项目特有约定进 mema/交付物」改指 scope=project
+
+827 测试绿（790 基线 + 37 净新增；0.8.3 的 3 个 project_context_check 用例替换为退役守卫用例）。
+
 ## [0.8.3] — 2026-12-03
 
 task_start 常驻键 `project_context_check`（gateway 统一路由方案 §10，owner 2026-12-03 定稿）：开工取项目内容时顺带查该项目规矩，查空照常开工。
@@ -134,8 +156,6 @@ jingleAI 0.7.4 实测反馈（不阻断级）：`available_tools_required: true`
 - **`available_tools_required` 语义收紧为字面义**：仅本次未传 available_tools 时置位（=确实待补传）；**已传后不再置位**——已有宿主以它为「要传」信号的，修正后不再重传（期望行为，note 回执兜底）。
 - **新增 `available_tools_checked: true`**：本次已传且面板比对执行后置位（缺口见 `tool_gap`，无缺口=面板均已在场）；playbook 无工具面板条目时不置（note 明示「比对未执行」）。
 - 三态速查：`required=true`=本次未传 / `checked=true`=已传已比对 / 两键皆无=未比对或无 playbook。空数组 `[]` 视为未传（0.7.3 起既有口径不变）。SKILL playbook_md 条已同步三态表述。
-
-## [Unreleased]
 
 ## [0.7.1] — 2026-11-27（2026-11-28 扩充：沉淀质量治理）
 

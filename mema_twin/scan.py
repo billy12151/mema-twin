@@ -81,9 +81,13 @@ SCHEDULED_TASKS_SPEC: dict = {
                  "instruction": ("uncompiled 是各 work_type 未编译数（只处理 >0 的类型）；"
                                  "uncompiled 里的 glb 键是个人偏好层不是工种，>0 时进"
                                  "编译支线且排在全部工种之前；"
+                                 "uncompiled 里的 proj- 键是项目规矩（mema #1796），"
+                                 ">0 时走项目支线（本 calls 数组索引 6/7，工种之后受众画像之前）；"
                                  "audience_stale 是需重抽象的受众（证据数≠画像吸收数或尚无画像）；"
                                  "persona_stale 是条款被作废待重编的类型（同样夜间重编落版，"
-                                 "含 glb——个人偏好层证据被作废同款处理）。"
+                                 "含 glb——个人偏好层证据被作废同款处理）；"
+                                 "project_stale 是项目规矩条款被作废待重编的项目（同场重编落版，"
+                                 "work_type=\"proj-<项目裸码>\"）。"
                                  "over_budget 是编译产物超预算的 active 行（消化=人工"
                                  "交互式重编压缩，夜编无法自愈——收尾汇总列一行留白天"
                                  "处理）。"
@@ -122,7 +126,7 @@ SCHEDULED_TASKS_SPEC: dict = {
                  "data": {"work_type": "<uncompiled>0 或 persona_stale 的每个 work_type code>"},
                  "instruction": ("data.work_type 填实际 code（上例占位）。先 "
                                  "compile/submit(work_type=\"glb\")（个人偏好层，预算 "
-                                 "2000 字符/20 条，产物首行固定让位头），再逐一处理各工种。"
+                                 "2000 字符，产物首行固定让位头），再逐一处理各工种。"
                                  "严格按素材包编译规则"
                                  "产出新版：素材为该类型全部在世证据（全量投影），与旧版本冲突以"
                                  "新证据为准（先判断关系：收窄/特例合成一条带条件的规则，否定才"
@@ -166,6 +170,24 @@ SCHEDULED_TASKS_SPEC: dict = {
                                  "另附 status.cull_suggestions 待裁与 over_budget 行各一句，"
                                  "并附 status 里的 pending_count 与未收口任务数各一句；"
                                  "工具出错跳过并如实记录，同一项最多重试一次")},
+                {"tool": "twin", "action": "compile",
+                 "data": {"work_type": "<proj-裸码>"},
+                 "instruction": ("项目支线（mema #1796）：工种落版之后、受众画像之前执行——"
+                                 "uncompiled 里有 proj- 键或 project_stale 非空时，逐项目 "
+                                 "compile/submit(work_type=\"proj-<项目裸码>\")（预算 2000 "
+                                 "字符单帽无条数帽；产物永不混入 persona/受众画像/个人偏好层；"
+                                 "首行固定优先级让位句「项目规矩：低于 owner 当场指示，高于 "
+                                 "persona/受众画像/个人偏好层。」；验证门与同批冲突裁定与工种"
+                                 "同款）；两个信号皆空则跳过本支线")},
+                {"tool": "twin", "action": "submit",
+                 "data": {"work_type": "<proj-裸码>", "prompt_md": "<项目规矩产物>",
+                          "source_memory_ids": "<项目 compile 响应 source_ids_suggested 原样复制>",
+                          "origin": "scheduled"},
+                 "instruction": ("项目规矩 submit 用 work_type=\"proj-<裸码>\"；"
+                                 "source_memory_ids 复制 compile 响应的 "
+                                 "source_ids_suggested；origin=scheduled 必传；"
+                                 "可能被拒 validation_failed/no_new_evidence——同工种口径"
+                                 "如实记录跳过；响应 [预算超限] 警告照常落版并列入收尾汇总")},
                 {"tool": "twin", "action": "compile",
                  "data": {"work_type": "<aud-{受众}>"},
                  "instruction": ("对 audience_stale 的每个受众调 compile(work_type="
@@ -219,7 +241,8 @@ def backlog_signals(conn) -> dict:
             " AND work_type IS NOT NULL AND work_type NOT LIKE 'aud-%'"
         ).fetchone()  # aud- 行永不消化（画像派生不消耗），不入类型积压锚（R2 险-1）
         out["uncompiled"] = {"anchor": row["m"], "detail": dict(stats)}
-    # ② persona_stale（meta rec.at 已有记账）
+    # ② persona_stale + project_stale（v0.9 双前缀合并，R1 P1-5——void 后无
+    # uncompiled 键的项目重编也需积压信号；meta rec.at 已有记账）
     stale = flow.list_meta("persona_stale:")
     if stale:
         ats = []
@@ -234,6 +257,21 @@ def backlog_signals(conn) -> dict:
             parsed[key[len("persona_stale:"):]] = rec.get("voided") or []
         ats = [a for a in ats if a]
         out["persona_stale"] = {"anchor": min(ats) if ats else None,
+                                "detail": parsed}
+    proj_stale = flow.list_meta("project_stale:")
+    if proj_stale:
+        ats = []
+        parsed = {}
+        for key, raw in proj_stale.items():
+            try:
+                rec = json.loads(raw)
+            except (ValueError, TypeError):
+                rec = {}
+            at = rec.get("at") if isinstance(rec, dict) else None
+            ats.append(at)
+            parsed[key[len("project_stale:"):]] = rec.get("voided") or []
+        ats = [a for a in ats if a]
+        out["project_stale"] = {"anchor": min(ats) if ats else None,
                                 "detail": parsed}
     # ③ audience_stale（与 pref_actions._action_status 同源口径）
     aud_counts = conn.execute(
@@ -277,9 +315,11 @@ def backlog_signals(conn) -> dict:
             "SELECT work_type, prompt_md, created_at FROM twin_prompt_versions"
             " WHERE status='active'").fetchall():
         code = r["work_type"]
-        # v0.8.0 三桶三分（glb=2000/aud=4000/type=10000）
+        # v0.8.0 三桶三分（glb=2000/aud=4000/type=10000）；v0.9 project 桶（2000）
         if code == store.GLOBAL_CODE:
             limit = templates.BUDGET_GLB_CHARS
+        elif (code or "").startswith("proj-"):
+            limit = templates.BUDGET_PROJECT_CHARS
         elif (code or "").startswith("aud-"):
             limit = templates.BUDGET_AUD_CHARS
         else:

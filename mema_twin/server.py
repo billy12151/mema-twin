@@ -72,7 +72,17 @@ _HELP_ENTRIES: dict[str, str] = {
              "v0.8.0 个人偏好层：owner 对产出物本身的偏好（格式与排版/写法习惯/措辞"
              "解释规则）传 scope=global（三维度全部省略，传了任一维度即打回——"
              "判据：换一个受众、换一个工种仍然成立才是个人偏好；依赖给谁看/做什么的"
-             "按会变的维度写）。global 写入响应带 same_text_copies（跨工种/受众级"
+             "按会变的维度写）。"
+             "v0.9 项目规矩：某项目特有的做事规矩（换宿主换工具仍成立、只对该项目成立）"
+             "传 scope=project + project=<清单内项目名>（三维度全部省略；三字段/其他 "
+             "scope 传 project 均打回）。必经归一门：值须命中 project 清单（code/中文名/"
+             "别名均可），未命中整笔打回附清单（含项目说明）——canonicalize 新建项目"
+             "必须带 description（≤200 字符说明）且可带 aliases（正式全名/常用简称，"
+             "1..10 条）。别名/模糊命中或清单有近似名时响应附 project_similar_note"
+             "（对比确认），精确命中只回显解析结果。任务流内（带 task_id）缺省沿用"
+             "任务行 project。落库为 proj-{code} 哨兵行，编译产物永不混入 persona/"
+             "受众画像/个人偏好层。"
+             "global 写入响应带 same_text_copies（跨工种/受众级"
              "词法同文副本，含 aud- 行，帽 8+total）与守门句——逐条经 owner 确认后 "
              "void 副本，不批量；空结果也带局限说明（改一字即不命中）。"
              "普通写入时个人偏好层已有同条会回 glb_echo 提示（防重复沉淀分叉）。"
@@ -98,7 +108,10 @@ _HELP_ENTRIES: dict[str, str] = {
               "（归一门待裁票据）、晨报建议作废待裁"
               "（cull_suggestions；version≠active 时 outdated=true＝清单属旧版）、"
               "个人偏好层（global_rules：version/size_chars/over_budget/"
-              "evidence_count，桶全空不出键）、跨工种同文候选（global_candidates，"
+              "evidence_count，桶全空不出键）、项目规矩（v0.9 projects：每项目 "
+              "version/size_chars/over_budget/evidence_count，全空不出键；"
+              "project_stale=条款作废待重编的项目，键缺席即空；uncompiled 里的 "
+              "proj- 键=项目规矩未编译数）、跨工种同文候选（global_candidates，"
               "词法同文 ≥2 落点才列，辅助面——已分叉措辞的副本机器找不到）、"
               "未编译统计（glb 键=个人偏好层）、夜间被拒计数"
               "（nightly_rejected）、进行中任务计数、执行计划统计（plan_stats："
@@ -112,9 +125,11 @@ _HELP_ENTRIES: dict[str, str] = {
                "每版从头重编，正文本地自取）+ 已作废条款清单 + 同受众画像参考 + 编译规则"
                "（含义稳定表达自由/变更分级/硬预算）），"
                "由当前会话模型编译；独立会话执行、收尾即弃（session_note）。"
-               "work_type=glb 取个人偏好层素材包（预算 2000/20，产物首行固定让位头）。"
+               "work_type=glb 取个人偏好层素材包（预算 2000 字符，产物首行固定让位头）。"
                "参数 work_type；"
-               "传 aud-{受众} 取受众画像素材包（该受众全部证据）。"
+               "传 aud-{受众} 取受众画像素材包（该受众全部证据）；"
+               "传 proj-<项目裸码>（v0.9）取项目规矩素材包（该项目全部证据，预算 2000 字符"
+               "单帽无条数帽；产物永不混入 persona/受众画像/个人偏好层）。"
                "响应附 evidence_ids/source_ids_suggested/voided_ids 结构化数组"
                "——submit 的 source_memory_ids 直接复制 source_ids_suggested"
                "（在世全集，含缺正文 skipped 行），无需解析素材包正文。"
@@ -132,17 +147,24 @@ _HELP_ENTRIES: dict[str, str] = {
               "拒绝落版——两者都会在 status 的 nightly_rejected 累计显示）；交互式 submit "
               "只警告不拦；证据未全覆盖只出警告；工具条款残留（tool_clause_residue）与"
               "工具条款提醒（tool_clause_soft）对两种来源都只提醒不拦，照常落版；"
-              "work_type 传 aud-{受众} 即受众画像落版（derived，不消耗证据）。"
+              "work_type 传 aud-{受众} 即受众画像落版（derived，不消耗证据）；"
+              "传 proj-<项目裸码>（v0.9）即项目规矩落版（proj- 裸码须命中 project 清单，"
+              "≤20000 灾难帽；响应 [预算超限] 警告=超 2000 软帽，照常落版列入关注）。"
               "可选 cull_suggestions（0.7.6，[{memory_id, reason≤200字符}]，"
               "≤50 条，id 须属本次 source_memory_ids）：晨报「建议作废」清单落库，"
               "status 常显待裁（version≠active 时 outdated=true＝清单属旧版）；"
               "**缺席=保留现存清单，显式传（含空数组）才替换**。",
     "rollback": "回滚 persona 版本（零阻力：无确认、无警告）。work_type 必填"
-                "（glb=个人偏好层同样可回滚）；"
+                "（glb=个人偏好层同样可回滚；proj-<项目裸码>=项目规矩同款，v0.9）；"
                 "version 省略回上一版本、传 n 回指定版本；不删历史（retired 可再激活），"
                 "版本号不回收（下次 submit 继续 MAX+1）。已是 active 版本时返回 "
                 "already_active=true（幂等 no-op，非错误）。",
-    "get": "取某 work_type 的 persona prompt（DB 优先，文件镜像降级）。参数 work_type；"
+    "get": "取某 work_type 的 persona prompt（DB 优先，文件镜像降级）。参数 "
+           "work_type 与 project 二选一；"
+           "project=<清单内项目名>（v0.9：code/中文名/别名精确命中，未命中打回附清单"
+           "——只读不落票）读该项目规矩（active 附 project_rules_supplement 增补与 "
+           "project_rules_stale_notice；无编译版无证据时 hint 说明两键缺席=没规矩）。"
+           "work_type 口径："
            "可选 version 取指定历史版本全文（不带未编译增补）；"
            "work_type 传 aud-{受众} 可读受众画像（不带增补）；传 glb 读个人偏好层"
            "（响应 global_rules_note 带让位声明与 global_rules_supplement 独立键）。"
@@ -150,19 +172,20 @@ _HELP_ENTRIES: dict[str, str] = {
            "以增补为准；软失败不阻断全文）与 global_rules_pointer（个人偏好层取回"
            "指针）——上下文被压缩/跨会话取回分身时用它。",
     "taxonomy": "列枚举清单（动态：含治理追加别名与自建 canonical）。参数 kind ∈ "
-                "work_type|audience|purpose，或数组一次取多类、'all' 取全部"
+                "work_type|audience|purpose|project，或数组一次取多类、'all' 取全部"
                 "（判别式=响应有无 kinds 键；多类形状顶层 count_total，条目附 "
                 "kind 字段；数组传单元素也走多类形状）。compact 仅接受布尔 true"
-                "（精简投影 code/zh/aliases 前 5——省 token 拉取用；传 \"true\"/1 "
-                "等非布尔会被打回；false/null 等于未传=完整版；完整别名面只在非 "
-                "compact 响应里）。",
+                "（精简投影 code/zh/aliases 前 5+description 前 60 字符——省 token "
+                "拉取用；传 \"true\"/1 等非布尔会被打回；false/null 等于未传=完整版；"
+                "完整别名面与全量说明只在非 compact 响应里）。",
     "pending": "列归一门待裁票据（打回的长尾值，含打回次数、宿主归属与快照"
                "来源 source_kind ∈ write|task_start|unknown——task_start 来源"
                "的快照是建档 brief 非偏好正文）。items 带 content_preview 前 "
                "200 字符与 content_chars——全文在 resolve 裁定响应里取。"
                "参数 status ∈ pending|mapped|canonicalized|rejected（默认 pending）。",
     "resolve": "治理待裁值。单条：pending_id + decision ∈ map(带 code)|canonicalize"
-               "(带 new_type{code,zh,en,domain,description?})|reject"
+               "(带 new_type{code,zh,en,domain,description?,aliases?}——kind=project 时 "
+               "description 必填 ≤200 字符项目说明，aliases 可带全名/简称 1..10 条)|reject"
                "（reject=不入体系并放弃本次写入，不得拿原值重试）。"
                "响应带 content_snapshot（被拒写入的正文全文，有快照时才附）与 "
                "content_source/content_source_note（v0.6.3 按来源区别引导：write "
@@ -171,19 +194,22 @@ _HELP_ENTRIES: dict[str, str] = {
                "3 步闭环零丢失。"
                "canonicalize 相似确认门：新值与"
                "现有值 ratio≥0.82 或精确撞别名时打回 require_confirm——对照 "
-               "all_values 确认非重复后带 confirm=true 重试。"
+               "all_values 确认非重复后带 confirm=true 重试；project kind 另有"
+               "大小写/空格等价撞检——命中不可 confirm 通过，请改走 map 或换值。"
                "批量（v0.6）：tickets=[{pending_id, decision, code?|new_type?, "
                "confirm?}]（1..20 条，与单条互斥；confirm 预扫摘出疑似重复票不进"
                "事务，余票单事务全落/全回滚带 failed_index）；裁定后直接重试原写入。",
     "void": "作废一条偏好证据（冲突裁定「新替旧/撤销新写的」的执行机制）。参数 memory_id；"
             "行级作废、全链路排除、不可逆（正文在本库归档保留）；曾入编译的证据会"
             "触发 persona_stale 夜间重编（响应 persona_stale=true 显式标记，个人偏好"
-            "层 glb 证据同款），受众证据"
+            "层 glb 证据同款；项目规矩证据 v0.9 同款——响应 project_stale 列出项目"
+            "裸码，注入面警示走 project_rules_stale_notice），受众证据"
             "计数变化触发画像重抽象（响应 audience_stale 列出受众）。"
             "memory_id 未知先调 evidence 动作列索引。",
     "evidence": "列偏好证据索引（只读，定位 memory_id 用；不回正文全文，正文走 console）。"
                 "可选 status ∈ uncompiled|compiled|void（缺省全部）、work_type"
-                "（canonical code；glb 列个人偏好层证据）、limit（默认 50，上限 200）。"
+                "（canonical code；glb 列个人偏好层证据；proj-<项目裸码> 列项目规矩"
+                "证据，v0.9）、limit（默认 50，上限 200）。"
                 "响应 items 含 "
                 "memory_id/work_type/audience/purpose/subject/status/created_at/"
                 "content_chars。",
@@ -222,11 +248,18 @@ _HELP_ENTRIES: dict[str, str] = {
                   "验证过）。"
                   "可带 tool_panel＝工具面板节摘要（开局选通道先看它，全文在 "
                   "playbook_md）；键缺席＝该 playbook 无工具面板节，不是出错。"
-                  "响应恒带 project_context_check（v0.8.3）：任务属于某个项目时，"
-                  "取项目内容时顺带查一下该项目的做事规矩 memory.find("
-                  "workspace=项目桶, tags_filter 含 project_rule)——结果为空="
-                  "该项目还没有规矩，照常开工；每次返回，不随 guidance 同 "
-                  "client 省略。"
+                  "v0.9 项目规矩（mema #1796）：可选 project=<清单内项目名>"
+                  "（brief 出现项目名照抄传入即可，归一门归一，未命中建档前打回附清单"
+                  "无半建任务；未传且服务端从 brief 词法命中清单内唯一项目时自动注入"
+                  "并标 matched_by=brief_match，多命中附 project_match_candidates）。"
+                  "响应注入项目规矩：已有编译版回 project_rules_md 全文（"
+                  "project_rules_note 带优先级声明：低于你当场指示，高于 persona/受众/"
+                  "个人偏好），尚无编译版只回 project_rules_supplement（未编译原文"
+                  "直注，帽 5 条/2000 字符截旧留新）；两键都缺席＝该项目还没有规矩，"
+                  "照常开工不是出错；响应可能带 project_match_note（brief 预匹配"
+                  "命中说明+退出口）与 project_rules_stale_notice（作废条款待重编）。"
+                  "同会话重复建档同项目传 have_project_rules_version 短路"
+                  "（响应 project_rules_unchanged=true 属正常）。"
                   "client 字段同 write（http 共接时头已带则无需传）。",
     "task_submit": "提交交付稿并收口（submit 即终点，v0.3.8 无评审环）：落盘"
                    "deliverables/task-N.md 审计文件。必填 task_id/deliverable_md；"
@@ -248,8 +281,11 @@ _HELP_ENTRIES: dict[str, str] = {
                    "零证据新工种只回 fallback_pointer 指针）。"
                    "可选 available_tools 覆盖建档自报值（playbook 工具面板比对用）。"
                    "have_persona_version / have_audience_versions / "
-                   "have_global_rules_version 申报口径同 task_start"
-                   "（受众键=受众裸码）；"
+                   "have_global_rules_version / have_project_rules_version 申报口径同 "
+                   "task_start（受众键=受众裸码）；"
+                   "可选 project=<清单内项目名> 覆盖任务项目（走归一门）或 "
+                   "project_clear=true 清除（注入不再带项目规矩——预匹配误注入时的退出口），"
+                   "二者二选一作用于子任务行；"
                    "已交付（submitted）的返工走 task_revise。",
     "task_revise": "已交付任务修订返工（仅 submitted）。task_id + brief/deliverable_md/"
                    "revision_reason 至少其一；子任务回 planning 重走执行并记 lineage"
@@ -265,9 +301,12 @@ _HELP_ENTRIES: dict[str, str] = {
                    "同款。"
                    "have_audience_versions 申报口径同 task_start（键=受众裸码），"
                    "同款告诫：跨会话返工上文不可见就不要申报——从旧响应抄号申报会"
-                   "短路掉全文注入。"
+                   "短路掉全文注入；have_project_rules_version 同款。"
+                   "可选 project=<清单内项目名> 覆盖或 project_clear=true 清除"
+                   "（作用于子任务行，二选一）。"
                    "修订反馈中的可复用偏好走 twin.write 沉淀"
                    "（写法类才写：换一个需求、或换一个项目仍适用、且非项目特有约定；"
+                   "项目特有的长期做事规矩走 write(scope=\"project\")；"
                    "本次需求的业务口径变更不沉淀）。",
     "task_close": "显式关闭进行中任务（仅 planning），历史保留可审计。"
                   "可选 outcome ∈ failed|superseded（缺省 superseded）——"
@@ -402,22 +441,23 @@ _ACTIONS = {
 # 被全量打回的事故形态）。
 _ACTION_KEYS: dict[str, frozenset[str]] = {
     "write": frozenset({"content", "work_type", "audience", "purpose", "scope",
-                        "subject", "tags", "source_ref", "task_id", "client"}),
+                        "project", "subject", "tags", "source_ref", "task_id", "client"}),
     "status": frozenset({"client"}),
     "compile": frozenset({"work_type", "client"}),
     "submit": frozenset({"work_type", "prompt_md", "source_memory_ids", "model",
                          "origin", "cull_suggestions", "client"}),
     "rollback": frozenset({"work_type", "version", "client"}),
-    "get": frozenset({"work_type", "version", "client"}),
+    "get": frozenset({"work_type", "project", "version", "client"}),
     "taxonomy": frozenset({"kind", "compact", "client"}),
     "pending": frozenset({"status", "client"}),
     "resolve": frozenset({"pending_id", "decision", "code", "new_type",
                           "confirm", "tickets", "client"}),
     "void": frozenset({"memory_id", "client"}),
     "evidence": frozenset({"status", "work_type", "limit", "client"}),
-    "task_start": frozenset({"brief", "work_type", "audience", "purpose",
+    "task_start": frozenset({"brief", "work_type", "audience", "purpose", "project",
                              "available_tools", "have_persona_version",
                              "have_audience_versions", "have_global_rules_version",
+                             "have_project_rules_version",
                              "interpreted_intent",
                              "session", "client"}),
     "task_submit": frozenset({"task_id", "deliverable_md", "todos", "session",
@@ -425,12 +465,14 @@ _ACTION_KEYS: dict[str, frozenset[str]] = {
                               "no_sediment_reason", "client"}),
     "task_resume": frozenset({"task_id", "todos", "session",
                               "have_persona_version", "have_audience_versions",
-                              "have_global_rules_version",
+                              "have_global_rules_version", "have_project_rules_version",
+                              "project", "project_clear",
                               "available_tools", "client"}),
     "task_revise": frozenset({"task_id", "brief", "deliverable_md",
                               "revision_reason", "session",
                               "have_persona_version", "have_audience_versions",
-                              "have_global_rules_version",
+                              "have_global_rules_version", "have_project_rules_version",
+                              "project", "project_clear",
                               "available_tools", "client"}),
     "task_close": frozenset({"task_id", "outcome", "reason", "client"}),
     "task_recent": frozenset({"limit", "client"}),
