@@ -23,8 +23,13 @@ def test_empty_params_single_kind_key_set_and_literal_enum():
     assert "work_type|audience|purpose|project" in r["kind_hint"]
     assert "kind=project 列项目清单" in r["kind_hint"]
     assert "canonicalize" in r["kind_hint"]  # 空清单的唯一恢复路径要可行动
-    # help 同文钉死（0.7.2 六处同文教训的测试化）
-    assert "kind_hint" in server._twin_impl("help", {"topic": "taxonomy"})["help"]
+    # 整串全等（IR3 P2-1：字面子串只钉承重段，分号宽度/引号形等次要段漂移
+    # 不红——全等把整串钉死，文案改动必须过测试）
+    assert r["kind_hint"] == pref_actions._KIND_HINT
+    # help 同文钉死（0.7.2 六处同文教训的测试化；IR3 P2-2：在场断言升格为
+    # 语义子串——「报错响应不附」改丢即红）
+    help_text = server._twin_impl("help", {"topic": "taxonomy"})["help"]
+    assert "kind_hint" in help_text and "报错响应不附" in help_text
 
 
 def test_project_kind_still_has_hint():
