@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.1] — 2026-12-04
+
+taxonomy 成功响应恒附顶层 `kind_hint`（丝滑度测试发现的发现面缺口，纯工具面 Agent 修复）：一句话给全 kind 枚举（动态取自 KINDS）+「kind=project 列项目清单（含项目说明；起步为空，项目经 resolve canonicalize 建档）」+数组/'all' 传法——空参默认只回 work_type 清单的原响应让未装 skill 的 Agent 对 project 维度失明，「先取项目清单」一步会被跳过。单 kind/多类/compact 三形状恒附不分支（文案中性全枚举），报错响应不附（invalid kind 的 reason 本就含全枚举与指路）。装 skill 宿主无感（skill 文案/help/route directive 三层兜底本就写了 kind）；gateway 零改动。help/README/SKILL×2 版本头同文同步；uv.lock 随 bump。
+
+832 测试绿（827 基线 + 5 净增：单 kind/多类顶层键集全等+字面量枚举串钉法、project/compact 恒附、报错路径不附、help 同文）。
+
 ## [0.9.0] — 2026-12-03
 
 **宿主适配须知（Breaking）**：task_start 不再返回 `project_context_check` 常驻键（0.8.3 过渡机制退役）——项目规矩改 twin 原生维度注入；依赖该键做路由的自动化需改按 `project_rules_md`/`project_rules_supplement` 两键判读（两键缺席＝该项目还没有规矩）。

@@ -177,7 +177,9 @@ _HELP_ENTRIES: dict[str, str] = {
                 "kind 字段；数组传单元素也走多类形状）。compact 仅接受布尔 true"
                 "（精简投影 code/zh/aliases 前 5+description 前 60 字符——省 token "
                 "拉取用；传 \"true\"/1 等非布尔会被打回；false/null 等于未传=完整版；"
-                "完整别名面与全量说明只在非 compact 响应里）。",
+                "完整别名面与全量说明只在非 compact 响应里）。成功响应恒附顶层 "
+                "kind_hint（v0.9.1：kind 全枚举+project 清单指引——不查 help 直调时"
+                "的发现面；报错响应不附）。",
     "pending": "列归一门待裁票据（打回的长尾值，含打回次数、宿主归属与快照"
                "来源 source_kind ∈ write|task_start|unknown——task_start 来源"
                "的快照是建档 brief 非偏好正文）。items 带 content_preview 前 "

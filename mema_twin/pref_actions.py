@@ -1192,12 +1192,25 @@ def _coerce_version_field(data: dict):
     return n
 
 
+# v0.9.1 发现面提示：丝滑度实测空参只回 work_type 清单，纯工具面 Agent（未装
+# skill，三层兜底都在 skill 文案/help/route directive）对 kind 还有 project 等
+# 失明——「先取项目清单」一步被跳过，0.9 项目规矩白沉淀。枚举段动态取自 KINDS
+# （扩容不漂移），project 指引段为常量。恒附所有成功响应不分支（文案中性全枚举，
+# 不用「还支持」句式——对 kind="audience" 的调用方「还支持 audience」是错话）；
+# 报错响应不附（invalid kind 的 reason 本就含全枚举与指路）。
+_KIND_HINT = ("kind 全枚举：" + "|".join(taxonomy.KINDS) +
+              "；kind=project 列项目清单（含项目说明；起步为空，项目经 resolve "
+              "canonicalize 建档）；kind 可传数组或 'all' 一次取多类")
+
+
 def _action_taxonomy(data: dict) -> dict:
     """动态清单（v0.3.8 B3）：twin_types 实时读（治理追加别名/自建 canonical
     立刻可见），内置枚举兜底合并——与归一匹配侧同源。
     v0.4.7：kind 可传数组一次取多类或 'all' 取全部（判别式=响应有无 kinds 键，
     数组传 1 个元素也走 kinds 形状）；compact=true 精简投影（code/zh/aliases 前 5，
-    砍 domain/en/is_custom——归一引导靠 aliases，完整版仍是唯一全量面）。"""
+    砍 domain/en/is_custom——归一引导靠 aliases，完整版仍是唯一全量面）。
+    v0.9.1：成功响应恒附顶层 kind_hint（发现面提示，见 _KIND_HINT 注）——
+    报错响应不附。"""
     # v0.7.2 F1：compact 在场非布尔 → 打回（对齐 help 旧承诺；"true"/1 静默当
     # false 会偷偷返回完整投影，宿主以为省了 token 实则没省）。null/缺省=未传
     # 放行；布尔 false=显式要完整版，放行（照 start_first 同款句式）。
@@ -1273,9 +1286,11 @@ def _action_taxonomy(data: dict) -> dict:
         return items
 
     if not multi:
-        # 单 kind：形状与历史版本逐键一致（既有断言钉死）
+        # 单 kind：形状与历史版本逐键一致（既有条目键断言钉死）+ 顶层 kind_hint
+        # （v0.9.1 发现面提示）
         items = _load(kinds[0])
-        return {"ok": True, "kind": kinds[0], "count": len(items), "types": items}
+        return {"ok": True, "kind": kinds[0], "count": len(items), "types": items,
+                "kind_hint": _KIND_HINT}
     kinds_out: dict = {}
     total = 0
     for k in kinds:
@@ -1284,7 +1299,8 @@ def _action_taxonomy(data: dict) -> dict:
             it["kind"] = k  # 防客户端拍平三类后错配（code 仅 kind 内唯一）
         kinds_out[k] = {"count": len(items), "types": items}
         total += len(items)
-    return {"ok": True, "kinds": kinds_out, "count_total": total}
+    return {"ok": True, "kinds": kinds_out, "count_total": total,
+            "kind_hint": _KIND_HINT}
 
 
 _PENDING_STATUSES = ("pending", "mapped", "canonicalized", "rejected")
