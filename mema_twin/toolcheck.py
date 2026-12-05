@@ -19,6 +19,37 @@ import re
 # 扫描前以等长空白占位（保留换行，不移动行列）。
 _SRC_COMMENT_RE = re.compile(r"<!--\s*src\b(?:(?!-->).)*?-->", re.S)
 
+
+def src_comment_variants(text: str, fence_outside_lines: set[int] | None = None) -> list[dict]:
+    """宽正则检出不匹配 store._SRC_TAG_RE 标准形态的「src 注释变体」（v0.9.3）：
+    等号/缺冒号/跨行等形态既不被剥除（strip 与 extract 同集，均整文
+    处理）也不被统计，三面全盲——submit 验证门用本函数出变体警告兜底
+    （src 关键字本身拼错的形态三面不可见，不在检测范围）。
+    返回 [{line, snippet}]（1 基行号；同行多个变体只报首条，避免长行刷屏——
+    警告级裁决）；fence_outside_lines 传**0 基**栏外行号集（store._fence_mask
+    的栏外行）时只检与栏外有重叠的匹配（与 extract/strip 同口径，栏内示例
+    不报）。"""
+    from . import store
+    text = text or ""
+    out: list[dict] = []
+    seen_lines: set[int] = set()
+    for m in _SRC_COMMENT_RE.finditer(text):
+        if store._SRC_TAG_RE.search(m.group(0)):
+            continue  # 标准形态（机器面已统计），不算变体
+        first = text.count("\n", 0, m.start()) + 1          # 1 基
+        last = text.count("\n", 0, m.end()) + 1             # 1 基（含）——
+        # re.S 跨行，end 在行内时与 first 相同；跨行标注两端可能不同
+        if fence_outside_lines is not None and not any(
+                (ln - 1) in fence_outside_lines for ln in range(first, last + 1)):
+            continue  # 0/1 基换算（轮 1 线 1 P1-1：错基系统性漏报）
+        if first in seen_lines:
+            continue  # 同行多变体只报首条
+        seen_lines.add(first)
+        snippet = m.group(0)
+        out.append({"line": first,
+                    "snippet": snippet[:60] + ("…" if len(snippet) > 60 else "")})
+    return out
+
 # 检测类（顺序即占位优先级）。(_CATEGORY_ORDER)
 _KV_RE = re.compile(
     r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*\s*[:=]\s*"

@@ -157,11 +157,14 @@ _SRC_TAG_RE = re.compile(r"<!--\s*src:\s*([\d\s,;，、]+)\s*-->")
 _FENCE_LINE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
-def _strip_fenced_blocks(text: str) -> str:
-    """按行剥离 fenced code block（IR-4 GAP-4：嵌套围栏/波浪栏 regex 会漏剥）。
-    CommonMark 口径：开/闭栏=行首 ≤3 空格后 ≥3 个同字符反引号或波浪线，闭栏
-    长度须 ≥ 开栏；开栏整行剔除（info string 可含示例），栏内行全丢。"""
-    kept: list[str] = []
+def _fence_mask(text: str) -> list[bool]:
+    """逐行围栏掩码（v0.9.3 单源化）：True=栏内（含开/闭栏行），False=栏外。
+    CommonMark 口径与 _strip_fenced_blocks 原状态机一致：行首 ≤3 空格后
+    ≥3 个同字符反引号或波浪线为围栏标记，闭栏长度须 ≥ 开栏，开栏整行
+    （含 info string）算栏内。strip_src_annotations 与 _strip_fenced_blocks
+    共同消费本函数——围栏判定禁两份（extract_src_ids「禁两份」同款纪律），
+    两处集合分叉会让剥除面与机器统计面不一致。"""
+    mask: list[bool] = []
     fence_len = 0
     fence_char = ""
     for ln in (text or "").splitlines():
@@ -170,13 +173,88 @@ def _strip_fenced_blocks(text: str) -> str:
             marker = m.group(1)
             if fence_len == 0:
                 fence_len, fence_char = len(marker), marker[0]
-                continue  # 开栏行
-            if marker[0] == fence_char and len(marker) >= fence_len:
-                fence_len, fence_char = 0, ""  # 闭栏行
+                mask.append(True)  # 开栏行
                 continue
-        if fence_len == 0:
-            kept.append(ln)
+            if marker[0] == fence_char and len(marker) >= fence_len:
+                fence_len, fence_char = 0, ""
+                mask.append(True)  # 闭栏行
+                continue
+            mask.append(True)  # 栏内伪围栏行
+            continue
+        mask.append(fence_len > 0)
+    return mask
+
+
+def _strip_fenced_blocks(text: str) -> str:
+    """按行剥离 fenced code block（IR-4 GAP-4：嵌套围栏/波浪栏 regex 会漏剥）。
+    围栏判定单源自 _fence_mask（v0.9.3 重构：状态机原样搬运，行为由
+    IR-4 GAP-4 测试钉死）。"""
+    mask = _fence_mask(text)
+    kept = [ln for ln, inside in zip((text or "").splitlines(), mask) if not inside]
     return "\n".join(kept)
+
+
+def strip_src_annotations(text: str) -> str:
+    """剥除注入面的溯源标注（v0.9.3）：执行态只留规则正文；存储与机器
+    检测面（G5/voided 回查/跨类型传导/toolcheck）不受影响——继续扫存储
+    全文。与 extract_src_ids 同族正则（_SRC_TAG_RE 本体）；围栏感知
+    （栏内不剥，栏内 src 示例属示例内容）。
+
+    性质钉（tests）：剥后栏外 _SRC_TAG_RE 与 toolcheck 宽正则均零命中；
+    不新增 id（extract(剥后) ⊆ extract(原文)）；未标注文本原样返回
+    （同一对象，零拷贝）；幂等（strip(strip(x))==strip(x)，迭代至不动点）。
+
+    实现口径：栏外行拼接后 _SRC_TAG_RE.finditer 取 span → 前缀和映射回
+    (栏外行号, 列) → 逐行只删行内命中 span、span 外文本保留（跨行标注的
+    首行留前缀、末行留后缀、中间行置空——行数恒不变；整文 sub 会行数
+    坍缩静默丢行，轮 2 A2）；仅被剥行 rstrip（未标注行一字节不动，保护
+    行尾双空格硬换行）；原文尾随换行补回；等号变体/src: 等不匹配
+    _SRC_TAG_RE 的形态一律不剥（与 extract 统计严格同集，变体由 submit
+    验证门变体警告兜底）。与方案 §4.1(3)「延续行=空串」的措辞偏差系实现
+    优于契约（保留 span 外正文，防丢内容），偏差已记档。"""
+    text = text or ""
+    # fast-path：原文与剥栏文本都无命中才零惊动（跨栏片段只在剥栏后成形为
+    # 标注，仅查原文会与 extract 统计分叉——实施轮 1 线 1 P2-3）
+    if not (_SRC_TAG_RE.search(text) or _SRC_TAG_RE.search(_strip_fenced_blocks(text))):
+        return text
+    lines = text.splitlines()
+    mask = _fence_mask(text)
+    outer_idx = [i for i, inside in enumerate(mask) if not inside]
+    # 迭代剥除至不动点：纯删除单调收缩必终止（残片拼形可级联——单遍不幂等
+    # `<!-- <!-- src: 1 --> src: 2 -->` 实锤；封顶 16 遍防御，≥4 层嵌套才可达，
+    # 终验 P2-2 实测 3 遍不收敛于深度 4）
+    for _pass in range(16):
+        outer_text = "\n".join(lines[i] for i in outer_idx)
+        if not _SRC_TAG_RE.search(outer_text):
+            break
+        offsets = []
+        acc = 0
+        for i in outer_idx:
+            offsets.append(acc)
+            acc += len(lines[i]) + 1  # +1 为拼接用的 \n
+        line_edits: dict[int, list[tuple[int, int]]] = {}
+        for m in _SRC_TAG_RE.finditer(outer_text):
+            start, end = m.span()
+            for k, i in enumerate(outer_idx):
+                lo = offsets[k]
+                hi = lo + len(lines[i])
+                if hi <= start or lo >= end:
+                    continue
+                local_start = max(start - lo, 0)
+                local_end = min(end - lo, len(lines[i]))
+                if local_end > local_start:
+                    line_edits.setdefault(i, []).append((local_start, local_end))
+        if not line_edits:
+            break
+        for i, spans in line_edits.items():
+            new = lines[i]
+            for s, e in sorted(spans, reverse=True):  # 行内多标注从右往左应用
+                new = new[:s] + new[e:]
+            lines[i] = new.rstrip()
+    out = "\n".join(lines)
+    if text.endswith("\n"):
+        out += "\n"
+    return out
 
 
 _CHANGELOG_HEADING_RE = re.compile(

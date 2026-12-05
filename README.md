@@ -80,10 +80,12 @@ for fallback and human review).
 - **全量投影编译**：compile 素材为该类型**全部在世证据**（不分编译状态，排除作废）——
   每版从头重编，弱底稿不遗传、证据库是唯一事实源；配套编译规则三件套：含义稳定表达自由
   （证据未动的规则不得变含义，合并/条件化/重组自由）、硬预算（类型 10000 字符/70 条、
-  画像 4000/40，超限强制合并淘汰并写明依据）、变更分级记录（v0.9.2 走 submit 的
+  画像 4000/40，超限强制合并淘汰并写明依据；v0.9.3 起溯源标注不计入预算，
+  注入面自动剥除）、变更分级记录（v0.9.2 走 submit 的
   changelog_md 独立列不进正文：语义变更须归因证据 id 或预算；旧契约写在正文文末的
   节由 submit 自动并轨）；v0.3.9 增简练优先（最小可执行表述，禁为省字符抽象掉动作/条件/例外）与素材包
-  受众/用途维度标签。status 附带各版本体积曲线（size_chars，v0.9.2 起为纯注入面）与
+  受众/用途维度标签。status 附带各版本体积曲线（size_chars，v0.9.2 起为纯注入面，
+  v0.9.3 起按剥除溯源标注后的长度计，历史数值同步重算无断点）与
   active 超预算标记。
   证据正文与索引同库自持；`twin.sqlite3` 是偏好唯一副本（备份见下文「备份」节，
   迁移 JSONL 冷备可经 import 重建）——不做 find 语义兜底召回（v0.3.9 退役：可能
@@ -142,7 +144,7 @@ for fallback and human review).
 | `compile` | 取编译素材包（旧版本 prompt 编译参考 + **全部在世证据**（全量投影，v0.6 起超预算只警告不截断：`MEMA_TWIN_COMPILE_BUDGET_CHARS` 默认 60000，对齐 playbook 素材闸）+ 已作废条款清单 + 编译规则（稳定律/硬预算/变更分级）），独立会话执行、做完即弃；`work_type=glb` 取个人偏好层素材包（v0.8.0，预算 2000 字符，产物首行固定让位头）；`work_type=proj-<项目裸码>` 取项目规矩素材包（v0.9，预算 2000 字符单帽无条数帽，该项目全部证据，无受众参考节）；v0.6 响应附 `evidence_ids`/`source_ids_suggested`/`voided_ids` 结构化数组——submit 的 `source_memory_ids` 直接复制 `source_ids_suggested`，无需解析素材包正文；v0.7.1 起证据含工具参数片段/链接时响应附 `tool_clause_flags`（memory_id/level/kinds/snippets），素材包对应证据行尾带 `<!-- tool-flag -->` 标注 |
 | `submit` | 提交编译产物，落版本并写镜像（返回 `supersedes`），回写证据编译标记；`prompt_md` ≤100000 字符（glb 个人偏好层与 proj-<项目裸码> 项目规矩 ≤20000，v0.8.0/v0.9）；夜间定时任务落版传 `origin=scheduled`（过**验证门**：素材回声/缺分区标题拒绝、无新证据空转阻尼拒绝，均在 status 的 nightly_rejected 累计；证据未全覆盖与交互式违规只警告；工具参数残留与链接只提醒不拦，v0.7.1） |
 | `rollback` | 回滚 persona 版本（零阻力）：`version` 省略回上一版，传 n 回指定版；不删历史、版本号不回收；目标已是 active 时返回 `already_active=true`（v0.6 显式 no-op 布尔，非错误）；glb 个人偏好层同款可回滚（v0.8.0），proj-<项目裸码> 项目规矩同款（v0.9），回滚到含已作废条款的版本会重标 stale 并附警告 |
-| `status` | 版本概况（含体积/超预算标记）、受众画像（audience_profiles）与重抽象队列（audience_stale）、条款作废待重编（persona_stale）、未编译统计、pending 数量（归一门待裁票据）、夜间被拒计数（nightly_rejected）、进行中任务计数（open_tasks）、执行计划统计（plan_stats：任务/步骤各态/backfilled/open blocking 疑问/tool_usage/playbooks/playbook_rejected/采纳率 submitted_with_plan÷tasks_submitted——分母 0 无读数，历史 submitted 会稀释、看增量任务）、定时任务安装提醒 ；v0.8.0：`global_rules`（个人偏好层 version/size_chars/over_budget/evidence_count，桶全空不出键）与 `global_candidates`（跨工种词法同文候选辅助面）；v0.9：`projects`（每项目 version/size_chars/over_budget/evidence_count，全空不出键）与 `project_stale`（键缺席即空） |
+| `status` | 版本概况（含体积/超预算标记；v0.9.3 起 size_chars 按剥除溯源标注后的注入面长度计）、受众画像（audience_profiles）与重抽象队列（audience_stale）、条款作废待重编（persona_stale）、未编译统计、pending 数量（归一门待裁票据）、夜间被拒计数（nightly_rejected）、进行中任务计数（open_tasks）、执行计划统计（plan_stats：任务/步骤各态/backfilled/open blocking 疑问/tool_usage/playbooks/playbook_rejected/采纳率 submitted_with_plan÷tasks_submitted——分母 0 无读数，历史 submitted 会稀释、看增量任务）、定时任务安装提醒 ；v0.8.0：`global_rules`（个人偏好层 version/size_chars/over_budget/evidence_count，桶全空不出键）与 `global_candidates`（跨工种词法同文候选辅助面）；v0.9：`projects`（每项目 version/size_chars/over_budget/evidence_count，全空不出键）与 `project_stale`（键缺席即空） |
 | `taxonomy` | 列枚举清单（动态：含治理追加别名与自建 canonical；kind ∈ work_type/audience/purpose/project（v0.9），v0.4.7 起**可传数组一次取多类或 `"all"`**——多类形状判别式=响应有无 `kinds` 键、顶层 count_total；`compact` 仅接受布尔 true）；成功响应恒附顶层 `kind_hint`（v0.9.1：kind 全枚举+project 清单指引——不查 help 直调时的发现面；报错响应不附） |
 | `pending` / `resolve` | 归一门待裁票据的查看与治理（map=归一并进别名表 / canonicalize=立新码入列（带 description 选码说明；与现有值相似需 confirm 二次确认）/ reject=不入体系且不得重试原值）；pending 的 `status` ∈ pending\|mapped\|canonicalized\|rejected（其余打回），items 带 `content_preview`/`content_chars`/`client`（v0.6.2 票据快照：被拒写入的正文全文在 resolve 响应按需取，3 步闭环零丢失）；v0.6 resolve 支持 `tickets=[...]` 批量裁定（1..20 条，与单条互斥；confirm 预扫摘出疑似重复票不进事务，余票单事务全落/全回滚带 `failed_index`） |
 | `evidence` | v0.6 新增：列偏好证据索引（只读，定位 `memory_id` 用，不回正文全文）；`status` ∈ uncompiled\|compiled\|void、`work_type`（含 glb 个人偏好层证据，v0.8.0；proj-<项目裸码> 列项目规矩证据，v0.9）、`limit`（默认 50 上限 200） |

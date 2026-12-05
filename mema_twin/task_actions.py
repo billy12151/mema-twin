@@ -265,7 +265,8 @@ def _persona_injection(persona: dict | None, have: int | None) -> dict:
         }
         out.update(stale)
         return out
-    out = {"persona_version": cur, "persona_prompt_md": persona.get("prompt_md")}
+    out = {"persona_version": cur,
+           "persona_prompt_md": store.strip_src_annotations(persona.get("prompt_md") or "")}
     if declarable and have != cur:
         out["note"] = f"persona 版本已从 v{have} 变更为 v{cur}，以本次注入为准"
     out.update(stale)
@@ -373,7 +374,7 @@ def _global_rules_payload(rec: dict | None,
         out.update(_global_rules_supplement_payload(rec_))
         return out
     out = {"global_rules_version": cur,
-           "global_rules_md": rec_["prompt_md"],
+           "global_rules_md": store.strip_src_annotations(rec_["prompt_md"] or ""),
            "global_rules_note": templates.GLOBAL_RULES_NOTE}
     if declarable and have_global_rules_version != cur:
         # 变更句并入 global_rules_note（R2-甲 W3：裸 note 会被后注入的 persona note 覆盖）
@@ -545,7 +546,7 @@ def _project_rules_payload(bare_code: str,
         out.update(_project_supplement_payload(bare_code, rec))
         return out
     out = {"project_rules_version": cur,
-           "project_rules_md": rec["prompt_md"],
+           "project_rules_md": store.strip_src_annotations(rec["prompt_md"] or ""),
            "project_rules_note": _PROJECT_RULES_NOTE}
     if declarable and have_project_rules_version != cur:
         out["project_rules_note"] = (
@@ -686,7 +687,7 @@ def _fallback_payload(code: str | None) -> dict:
             f"同域工种「{_wt_label_zh(conn, donor_w)}（{donor_w}）」v{donor['version']}"
             f"的垫底模板——其口径可能不适用本工种；格式缺省先按个人偏好层"
             f"（global_rules，缺省底色）执行，donor 只补其未涉及处；确需格式参考可 "
-            f'twin(action="get", data={{"work_type": "{donor_w}"}}) 取全文，'
+            f'twin(action="get", data={{"work_type": "{donor_w}"}}) 取 active 正文（已剥溯源标注），'
             "业务口径以本任务为准。本工种攒够证据后会有专属 persona。"
             "首单建议先产出结构骨架（章节/要素清单）请用户确认，再展开全文"
             "——避免按臆测模板整篇写完返工。")
@@ -727,7 +728,7 @@ def _audience_payload(audience: str | None, exclude_work_type: str | None,
                         "audience_profile_version": v,
                         "audience_profile_unchanged": True}
             tag = f"画像 v{v}" if v is not None else "画像（镜像降级读取）"
-            out = {"audience_profile_md": profile["prompt_md"],
+            out = {"audience_profile_md": store.strip_src_annotations(profile["prompt_md"] or ""),
                    "audience_profile_version": v,
                    "audience_profile_note": (
                        f"以上为对当前受众的通用口径{tag}：口径/详略/禁忌类可参考，"

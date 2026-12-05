@@ -334,7 +334,8 @@ def backlog_signals(conn) -> dict:
             limit = templates.BUDGET_AUD_CHARS
         else:
             limit = templates.BUDGET_TYPE_CHARS
-        size = len(r["prompt_md"] or "")
+        # v0.9.3：size 剥除溯源标注后计（口径=注入面，标注不计预算）
+        size = len(store.strip_src_annotations(r["prompt_md"] or ""))
         if size > limit:
             ob[code] = {"size_chars": size, "limit": limit}
             if ob_anchor is None or (r["created_at"] or "") < ob_anchor:

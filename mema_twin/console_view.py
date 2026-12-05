@@ -93,10 +93,17 @@ class TwinStore:
             def versions(c: sqlite3.Connection) -> None:
                 rows = c.execute(
                     "SELECT work_type, version, evidence_count, created_at, activated_at,"
-                    " length(prompt_md) AS size_chars"
+                    " prompt_md"
                     " FROM twin_prompt_versions WHERE status='active' ORDER BY work_type"
                 ).fetchall()
-                out["versions"] = [dict(r) for r in rows]
+                # v0.9.3：size_chars 按剥除溯源标注后的注入面长度计（与 status 同口径）
+                from . import store as _store
+                out_rows = []
+                for r in rows:
+                    d = dict(r)
+                    d["size_chars"] = len(_store.strip_src_annotations(d.pop("prompt_md") or ""))
+                    out_rows.append(d)
+                out["versions"] = out_rows
 
             def evidence_stats(c: sqlite3.Connection) -> None:
                 rows = c.execute(

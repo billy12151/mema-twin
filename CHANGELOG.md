@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.9.3] — 2026-12-05
+
+**溯源标注出注入面（mema #1819，owner 2026-12-05 拍板「Agent 用不到就剥掉、不计预算」）**：编译产物每条规则的 `<!-- src: … -->` 溯源标注从注入视图剥除、不再计入预算——执行 Agent 拿到的 persona 只剩规则本体；**存储与机器闭环零变化**（G5 对账、voided_src 回查、跨类型传导、toolcheck 继续扫存储全文，规则级溯源绑定原位保留）。实测收益：src 标注占注入面 14%–29%（均值 21%，uid1 合计 10.4K 字符），工种 persona 可用预算净增同比例。
+
+### Added
+
+- **store.strip_src_annotations**：围栏感知剥除（`_fence_mask` 单源化，`_strip_fenced_blocks` 改消费——状态机原样搬运行为等价）；栏外整文 finditer + 前缀和按行置空（跨行标注行数恒不变；整文 sub 会行数坍缩静默丢行、naive 反复 sub 会造新标注——轮 2 A2 实锤）；仅被剥行 rstrip（未标注行行尾双空格硬换行一字节不动）；无标注原对象返回（零惊动）；尾随换行补回；等号/`src :` 等变体不剥（与 extract 统计严格同集）
+- **submit 验证门两条 warning 级检查**（不拦）：①变体标注（toolcheck 公共 helper `src_comment_variants`，宽正则检出但不匹配标准形态、围栏豁免——变体既不被剥也不被统计的三面全盲兜底）；②堆砌（单条 >8 id，或标注总字符>剥后正文 30% 且 >400 字符——30% 单阈值落在实测合法分布内：本地最高 32.9%）
+- **编译器剥后自检命令**（收益兑现关键）：stdlib python 一行（sed 被否决：缺全角逗号/逐行剥不掉跨行/无围栏感知三处不对齐，BSD+GNU 实测）改写 governance SKILL 的裸 `wc -m`（双口径并存=白压 21%）并嵌四套硬预算条款同文
+
+### Changed
+
+- **注入面剥除 6 处**：task_start/task_resume/task_revise persona（_persona_injection 单点）、glb 恒注、项目规矩、受众画像、get active 三代码位（version=N 审计读保留全文）、mirror 降级同字段覆盖；persona_supplement 等附赠键不受影响（evidence 原文无标注）
+- **预算口径 6 测量点剥后计**：素材包头行（措辞「不含变更记录与溯源标注」；旧版围栏仍带标注全文——void 对账定位靠它）、status 三桶 size_chars/over_budget（projects 继承）、glb、scan over_budget、项目 2000 软帽警告、console 列表页；**灾难帽与素材包总长软闸保持原文长度**（失控闸从严）；size_chars 历史数值同步重算无断点（现库 over_budget 无行翻转）
+- 编译规则四套：src 标注规则加「只列真实来源 id 不堆砌（不计入预算、不入注入面）」+ 硬预算条款嵌剥后自检命令；「全文」措辞审计指引 3 处改「active 正文（已剥溯源标注）」；SKILL×2 版本头；README 预算与 size 句
+
+### 不变量（tests 钉死）
+
+剥后栏外 `_SRC_TAG_RE` 与 toolcheck 宽正则均零命中（剥净+宽残留）；`extract(剥后) ⊆ extract(原文)`（不新增）；无标注原对象返回；未标注行行尾双空格一字节不动；多行标注剥后行数恒不变。
+
+零迁移零 API 变更，回滚装回 0.9.2 wheel 即效。886 基线 + 30 净增＝916 全绿。
+
 ## [0.9.2] — 2026-12-05
 
 **变更记录出正文（mema #1816，owner 2026-12-04 拍板「不该记录到编译文本中，该数据库表记录就数据库表记录」）**：「版本间变更」归因节从编译产物 prompt_md 迁出到 `changelog_md` 独立列——正文从此是纯注入面（预算口径、90% 红线、status size_chars/over_budget、灾难帽全部自动变纯），执行任务不再白背历史归因；归因纪律一条不删只换通道（对账链走素材包「上一版变更记录」子节）。

@@ -297,6 +297,8 @@ def _action_compile(data: dict) -> dict:
     budget, env_warn = _compile_budget()
     if env_warn:
         out.setdefault("warnings", []).append(env_warn)
+    # v0.9.3：素材包总长保持原文计（闸的是真实发给编译模型的上下文体，
+    # 含带标注围栏——非注入面预算口径）
     if len(material) > budget:
         out.setdefault("warnings", []).append(
             f"素材包 {len(material)} 字符超预算 {budget}，全量投影保留（不截断）；"
@@ -422,6 +424,39 @@ def _gate_check(conn, code: str, prompt_md: str,
             "[验证门:src标注未申报] 正文 src 标注含未申报来源 "
             f"{extra_src}——跨类型引用或漏申报；void 这些 id 不会触发本类型"
             "重编（可能为正文引文，请人工核对来源申报）")
+    # v0.9.3 两条 warning 级检查（预算强制力在编译规则，不硬拦）：
+    # ①变体标注：宽正则（toolcheck 豁免族）检出但不匹配 _SRC_TAG_RE 标准形态
+    #   ——变体既不被剥（strip 与 extract 同集）也不被统计，三面全盲；围栏豁免
+    #   （栏内示例不报，TYPE/AUD 合法含围栏）。实现走 toolcheck 公共 helper。
+    # ②堆砌：标注不计预算后防往标注里堆 id 污染 void 定位与溯源（单条 >8 id，
+    #   或总字符>剥后正文 30% 且 >400 字符——30% 单阈值落在实测合法分布内：
+    #   本地库最高 32.9%、在役最高 28.8%）。
+    fence_outside = {i for i, inside in enumerate(store._fence_mask(prompt_md))
+                     if not inside}
+    variants = toolcheck.src_comment_variants(prompt_md, fence_outside)
+    if variants:
+        shown = "；".join(f"L{v['line']}「{v['snippet']}」" for v in variants[:5])
+        warnings.append(
+            "[验证门:src标注变体] 检出非标准形态的 src 注释（不会被剥除出注入面、"
+            "也不参与溯源统计）："
+            f"{shown}——请改写为标准形态 <!-- src: <id[, id…]> --> 或删除")
+    _stripped_body = store.strip_src_annotations(prompt_md)
+    # 标注字符=剥除差值（仅栏外；CRLF 归一的 \r 计入属接受面，现库 0 处）
+    _src_chars = len(prompt_md) - len(_stripped_body)
+    # max_ids 限栏外（与 _src_chars 同口径——栏内示例多 id 不误报，轮 1 线 2）
+    outer_text = "\n".join(ln for k, ln in enumerate(prompt_md.splitlines())
+                           if k in fence_outside)
+    max_ids = 0
+    for m in store._SRC_TAG_RE.finditer(outer_text):
+        ids = re.split(r"[\s,;，、]+", m.group(1).strip())
+        max_ids = max(max_ids, len([x for x in ids if x]))
+    if (max_ids > 8
+            or (_src_chars > len(_stripped_body) * 0.3 and _src_chars > 400)):
+        warnings.append(
+            "[验证门:src标注堆砌] 溯源标注只列该条规则的真实来源 id（单条 ≤8 个，"
+            f"总量不超过剥后正文 30%）；当前单条最大 {max_ids} id、标注共 {_src_chars} "
+            f"字符（剥后正文 {len(_stripped_body)} 字符）——请收敛到真实来源，堆砌会污染 "
+            "void 定位与溯源")
     return violations, warnings
 
 
@@ -557,7 +592,8 @@ def _action_submit(data: dict) -> dict:
     # 灾难帽按 kind：persona/画像共用 100000；个人偏好层 20000——它的成本乘在
     # 所有任务上（v0.8.0；2000 软预算仍只靠编译规则，机器不拦）。v0.9 项目规矩
     # 20000 同档（每项目产物只乘在该项目任务上，量级同 glb；owner 拍板③ 2000
-    # 软帽+本灾难帽双层，与 glb 现行结构同构——R2 复核拍板符合性判断②）
+    # 软帽+本灾难帽双层，与 glb 现行结构同构——R2 复核拍板符合性判断②）。
+    # v0.9.3：灾难帽保持按原文长度计（失控闸从严，不随预算口径剥 src 放宽）
     _wt_raw = str(data["work_type"]).strip()
     if _wt_raw == store.GLOBAL_CODE or store.split_project(_wt_raw) is not None:
         _cap = _GLB_CAP_CHARS
@@ -787,10 +823,12 @@ def _action_submit(data: dict) -> dict:
     elif flow.get_meta(stale_meta_key(code)) is not None:
         flow.delete_meta(stale_meta_key(code))  # 作废条款已被本版吸收剔除
     # v0.9 项目规矩：产物超 2000 软帽时落版回执显眼警告（owner 拍板③软帽 +
-    # R2 对抗 P2-4：观察面——status/backlog 提醒每 3 天，此处即时可见）
-    if store.split_project(code) is not None and len(prompt_md) > templates.BUDGET_PROJECT_CHARS:
+    # R2 对抗 P2-4：观察面——status/backlog 提醒每 3 天，此处即时可见）。
+    # v0.9.3：按剥除溯源标注后的注入面长度计（标注不计预算）
+    _stripped_len = len(store.strip_src_annotations(prompt_md))
+    if store.split_project(code) is not None and _stripped_len > templates.BUDGET_PROJECT_CHARS:
         rec.setdefault("warnings", []).append(
-            f"[预算超限] 项目规矩 v{rec['version']} 正文 {len(prompt_md)} 字符超 "
+            f"[预算超限] 项目规矩 v{rec['version']} 正文 {_stripped_len} 字符超 "
             f"{templates.BUDGET_PROJECT_CHARS} 软帽（灾难帽 {_GLB_CAP_CHARS} 内放行）——"
             "该项目每次 task_start 恒注全文，建议下次编译按序压缩（同源合并/示例外置）")
     # v0.7.6 WS3b：晨报建议作废清单落库（缺席=保留现存清单）

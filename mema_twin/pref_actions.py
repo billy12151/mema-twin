@@ -821,7 +821,8 @@ def _action_status(data: dict) -> dict:
             v = bucket.setdefault(r["work_type"],
                                   {"work_type": r["work_type"], "active": None, "versions": []})
             item = dict(r)
-            size = len(item.pop("prompt_md") or "")
+            # v0.9.3：size 剥除溯源标注后计（口径=注入面，标注不计预算）
+            size = len(store.strip_src_annotations(item.pop("prompt_md") or ""))
             item["size_chars"] = size  # v0.6.4：当前行体积；完整增长曲线走 console 直连
             v["versions"].append(item)
             if r["status"] == "active":
@@ -859,7 +860,7 @@ def _action_status(data: dict) -> dict:
         # v0.8.0 个人偏好层可见面（桶全空不出键，R2-甲 D15）；版本/证据数 int
         # 归一（IR-2 3c：TEXT 腐化行原样回显会泄漏 'corrupt'/'NaN'）
         if glb_row is not None:
-            size = len(glb_row["prompt_md"] or "")
+            size = len(store.strip_src_annotations(glb_row["prompt_md"] or ""))  # v0.9.3 剥后计
             try:
                 _gver = int(glb_row["version"])
             except (TypeError, ValueError):
@@ -1052,7 +1053,7 @@ def _action_get(data: dict) -> dict:
         # 镜像降级下无版本身份（AR-6）：明确报不可版本化读取，不猜
         return {"ok": False, "error": "not_found",
                 "reason": f"{code} 不存在版本 v{version}；若处于镜像降级状态，"
-                          "版本化读取不可用——不带 version 调 get 可取 active 全文；"
+                          "版本化读取不可用——不带 version 调 get 可取 active 正文（已剥溯源标注）；"
                           "twin(action=\"status\") 查看版本概况"}
     if is_glb:
         # v0.8.0：个人偏好层读通道（R2-甲 W2——现码对所有非 aud 码一律挂
@@ -1062,12 +1063,10 @@ def _action_get(data: dict) -> dict:
             "hint": "尚无编译版个人偏好；owner 说「这是我对所有产出的偏好」时 "
                     "twin(action=\"write\", data={\"scope\": \"global\"}) 沉淀，"
                     "积累后 compile(work_type=\"glb\") 生成 v1"}
-        if rec:
-            # v0.9.2（mema #1816）：active 读=执行态（纯正文，不带变更记录——
-            # get 是上下文压缩/跨会话取回口，与注入面同口径）；version=N 审计
-            # 读保留。pop 带默认值：镜像降级手搓 dict 无该键
-            if version is None:
-                out.pop("changelog_md", None)
+        if rec and version is None:
+            # v0.9.2：active 读=执行态（剥 changelog）；v0.9.3：再剥溯源标注
+            out["prompt_md"] = store.strip_src_annotations(out["prompt_md"] or "")
+            out.pop("changelog_md", None)
         if rec and version is None:
             out["global_rules_note"] = templates.GLOBAL_RULES_NOTE
         if version is None:
@@ -1090,8 +1089,10 @@ def _action_get(data: dict) -> dict:
         return out
     out = {"ok": True, **rec}
     if version is None:
-        # v0.9.2：active 读=执行态纯正文（同 glb 分支口径）；version=N 审计读保留
+        # v0.9.2：active 读=执行态纯正文（剥 changelog）；v0.9.3：再剥溯源标注；
+        # version=N 审计读保留全文
         out.pop("changelog_md", None)
+        out["prompt_md"] = store.strip_src_annotations(out.get("prompt_md") or "")
     if not is_aud and version is None:
         # 同上：active 读取附未编译增补（本地自取，软失败不阻断全文返回）；
         # 不注 _fallback_payload——读通道与执行通道的有意不对称（方案 §1.3）
@@ -1143,7 +1144,7 @@ def _get_project(proj_name: str, data: dict) -> dict:
                     return {"ok": False, "error": "not_found",
                             "reason": (f"{code} 不存在版本 v{version}（当前 active="
                                        f"v{act.get('version')}）——不带 version 调 "
-                                       "get 可取 active 全文；镜像降级状态版本化"
+                                       "get 可取 active 正文（已剥溯源标注）；镜像降级状态版本化"
                                        "读取不可用")}
         else:
             rec = store.get_active(conn, code)
@@ -1153,12 +1154,13 @@ def _get_project(proj_name: str, data: dict) -> dict:
     out: dict = {"ok": True, "work_type": code, "project": hit["code"],
                  "project_zh": hit["label_zh"]}
     if rec:
-        # v0.9.2：显式键组本就不含 changelog_md（active 读=执行态纯正文）；
-        # version=N 审计读追加该键（项目通道的变更记录可见面）
+        # v0.9.3：active 读=执行态剥溯源标注；version=N 审计读保留全文
         keys = ("version", "prompt_md", "source_memory_ids", "status")
         if version is not None:
             keys = keys + ("changelog_md",)
         out.update({k: rec[k] for k in keys if k in rec.keys()})
+        if version is None and "prompt_md" in out:
+            out["prompt_md"] = store.strip_src_annotations(out["prompt_md"] or "")
         if version is None:
             out["project_rules_version"] = _version_int_or_none(rec.get("version"))
             out.update(task_actions._project_stale_notice(
