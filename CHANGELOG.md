@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.9.2] — 2026-12-05
+
+**变更记录出正文（mema #1816，owner 2026-12-04 拍板「不该记录到编译文本中，该数据库表记录就数据库表记录」）**：「版本间变更」归因节从编译产物 prompt_md 迁出到 `changelog_md` 独立列——正文从此是纯注入面（预算口径、90% 红线、status size_chars/over_budget、灾难帽全部自动变纯），执行任务不再白背历史归因；归因纪律一条不删只换通道（对账链走素材包「上一版变更记录」子节）。
+
+### Added
+
+- **submit 可选 `changelog_md`**：变更分级记录（语义变更逐条归因到证据 id 或预算要求；不占正文预算、不注入执行任务，≤20000 超帽警告照常落版）；示例占位符整串原样视为未传；非字符串打回；响应回执附 `changelog_chars`
+- **自动并轨**：正文文末「版本间变更」ATX 节 submit 时自动剥除并入 changelog_md（旧契约宿主无感兼容，回执 `[变更记录]` warning 提示下次直接传参；位置在灾难帽/验证门/toolcheck/voided_src 之前——检测面只见纯正文，尾巴历史 src 标注不再触发 voided 误拒死循环）；双带时参数为准并写明两侧字符数；正文中间残留标题只警告不拦；交互重编未附记录软提醒（首版与 scheduled 不提醒）
+- **存量迁移**（`_migrate` 幂等段）：全部在役+历史行文末节切出回填新列；镜像（active.md/v{n}.md）按**内容命中**重写（不依赖回填 delta，崩溃重入可补写）；孤儿 active.md（无 DB 行）先落 sidecar `prompts/<wt>/changelog.md` 保归因史再瘦身（同 tail 幂等、读失败/写失败跳过不丢史）；腐化镜像与遍历异常读失败跳过不砖化首连（遍历限 code 形态目录）；迁移段每进程启动重跑属预期（幂等且便宜）
+- `store.split_changelog`：单遍原文行围栏状态机+原文行号切（围栏内标题不切、复合标题「版本间变更与说明」不误配、裸行不切），返回 (body, changelog, tail_has_atx, body_residual_heading) 双旗标
+- get version=N 审计读带 changelog_md（active 执行态读与 task_start 注入不带——纯正文）；get(project=) versioned 读同口径；console persona 详情 SELECT 带出该列（渲染属后续）
+
+### Changed
+
+- 编译规则四套 11 处改口：「文末『版本间变更』必须分级」→「变更分级记录不进正文，写进 submit 的 changelog_md 参数」（归因强制不变）；素材包「旧版本 prompt」节头注明「不含变更记录」+文末新增「上一版变更记录」子节；夜编 spec 三处 submit 示例 data 同加 changelog_md、compile `next` 指引与 help 同文；SKILL×2 版本头 bump
+
+832 基线 + 54 净新增（split_changelog 16 例/迁移 11 例/submit 通道 19 例含素材包子节/读取面 8 例）全绿。
+
 ## [0.9.1] — 2026-12-04
 
 taxonomy 成功响应恒附顶层 `kind_hint`（丝滑度测试发现的发现面缺口，纯工具面 Agent 修复）：一句话给全 kind 枚举（动态取自 KINDS）+「kind=project 列项目清单（含项目说明；起步为空，项目经 resolve canonicalize 建档）」+数组/'all' 传法——空参默认只回 work_type 清单的原响应让未装 skill 的 Agent 对 project 维度失明，「先取项目清单」一步会被跳过。单 kind/多类/compact 三形状恒附不分支（文案中性全枚举），报错响应不附（invalid kind 的 reason 本就含全枚举与指路）。装 skill 宿主无感（skill 文案/help/route directive 三层兜底本就写了 kind）；gateway 零改动。help/README/SKILL×2 版本头同文同步；uv.lock 随 bump。

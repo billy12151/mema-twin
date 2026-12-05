@@ -256,7 +256,8 @@ class TwinStore:
             return {"ok": False, "error": "twin_db_unreadable", "reason": str(exc)}
         try:
             row = conn.execute(
-                "SELECT work_type, version, prompt_md, evidence_count, created_at, activated_at"
+                "SELECT work_type, version, prompt_md, changelog_md, evidence_count,"
+                " created_at, activated_at"
                 " FROM twin_prompt_versions WHERE status='active' AND work_type = :wt",
                 {"wt": str(work_type)},
             ).fetchone()

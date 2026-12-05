@@ -24,6 +24,43 @@ _COMPILE_BUDGET_CHARS = 60000
 # 任务上，帽取更紧值；2000 软预算仍只靠编译规则
 _GLB_CAP_CHARS = 20_000
 
+# v0.9.2 变更记录（mema #1816）：changelog_md 上限量并轨后最终值（超帽 warning
+# 照常落版，见 _action_submit）。占位符=夜编照抄 spec 示例的**整串原文**（轮 2
+# 对抗裁决：不用通用尖括号正则——它会把「<新增规则X，取代 123>」这类单行真
+# 记录当占位符吞掉，恰是有害方向；白名单只吞已知占位串，自造尖括号形态当真
+# 记录落库属无害侧，素材包子节可见可后清）。残留探测=裸行/加粗行首短语（宽松
+# warning，不切）
+_CHANGELOG_MAX_CHARS = 20_000
+_CHANGELOG_SPEC_PLACEHOLDERS = ("<分级变更记录，归因到证据 id>",)
+_CHANGELOG_PHRASE_RE = re.compile(r"^(?:\*\*)?版本间变更")
+
+
+def _changelog_residue_lines(body: str) -> tuple[str | None, str | None]:
+    """正文残留探测（轮 2 P3：围栏感知）：返回 (裸行短语行, 围栏内标题行)。
+    裸行=非围栏、行首/加粗「版本间变更」短语（旧契约非 ATX 形态滞留正文）；
+    围栏内=代码栏内的「版本间变更」ATX 标题行（split 不切栏内——编译者把节
+    写进围栏时正文永久携带该节且零信号，此处补唯一观测信号）。"""
+    loose: str | None = None
+    fenced: str | None = None
+    fence_len = 0
+    fence_char = ""
+    for ln in body.splitlines():
+        m = store._FENCE_LINE_RE.match(ln)
+        if m:
+            marker = m.group(1)
+            if fence_len == 0:
+                fence_len, fence_char = len(marker), marker[0]
+            elif marker[0] == fence_char and len(marker) >= fence_len:
+                fence_len, fence_char = 0, ""
+            continue
+        if fence_len > 0:
+            if fenced is None and store._CHANGELOG_HEADING_RE.match(ln):
+                fenced = ln
+            continue
+        if loose is None and _CHANGELOG_PHRASE_RE.match(ln.strip()):
+            loose = ln
+    return loose, fenced
+
 # S6（v0.6.1）：静态指引 note 同 client 第二次起省略——指引非契约，且素材包
 # 内嵌同句（templates.py compile_playbook_material / compile_prompt_material），
 # 抑制后信息不丢。容量帽防脏 client 灌爆。
@@ -229,11 +266,13 @@ def _action_compile(data: dict) -> dict:
                  "session_note": ("本会话仅用于编译，完成 submit 后即弃。请告知用户："
                                   "后续交付任务建议换新会话重新开始（编译会话内新旧 persona "
                                   "同屏，换会话是唯一硬隔离）；新会话 task_start 会自动注入新版"),
-                 "next": ("用当前会话模型按素材包编译出 prompt_md 后，调 "
-                          "twin(action=\"submit\", data={work_type, prompt_md, "
+                 "next": ("用当前会话模型按素材包编译出 prompt_md（纯正文，不含"
+                          "「版本间变更」节）后，调 twin(action=\"submit\", "
+                          "data={work_type, prompt_md, changelog_md, "
                           "source_memory_ids, model})——source_memory_ids 直接复制"
                           "本响应的 source_ids_suggested 原样（勿手抄素材包正文标记，"
-                          "勿凭记忆构造）")}
+                          "勿凭记忆构造）；changelog_md 传变更分级记录（语义变更"
+                          "逐条归因到证据 id 或预算要求，不进正文）")}
     # v0.6.1 S6：静态 note 同 client 第二次起省略（指引非契约；session_note/next
     # 恒在）。compile 与 task_evaluate 共用同一抑制 set。
     suppressed = suppress_static_note(identity.effective_client(data),
@@ -450,6 +489,71 @@ def _action_submit(data: dict) -> dict:
         return {"ok": False, "error": "invalid_input", "field": "origin",
                 "reason": "origin 仅接受 scheduled（夜间定时任务来源标记），交互式编译不要传"}
     prompt_md = str(data["prompt_md"])
+    # v0.9.2 变更记录出正文（mema #1816）：changelog_md 可选参数 + 自动并轨。
+    # 位置钉死：str 强转之后、灾难帽之前——G1/G5/toolcheck/voided_src 全部检测
+    # 面只见纯正文（生产实锤：变更尾巴合法携带 <!-- src: --> 历史归因，不前置
+    # 剥除则证据 void 后 voided_src_residue 夜夜误拒死循环）。不变量：落库
+    # prompt_md 永不含文末「版本间变更」节；正文中间残留只 warning 不拦（防误
+    # 吃正文，人工核对）。
+    changelog_raw = data.get("changelog_md")
+    changelog_md = ""
+    changelog_warnings: list[str] = []
+    if changelog_raw is not None:
+        if not isinstance(changelog_raw, str):
+            # 不静默 str() 强转：归因无痕丢失无 warning，与 source_ids 严格打回
+            # 口径一致（invalid_input 不进 nightly_rejected——占位符启发式已消化
+            # 最常见垃圾形态，非字符串近乎不存在，不可见风险知情接受）
+            return {"ok": False, "error": "invalid_input", "field": "changelog_md",
+                    "reason": "需是字符串（变更记录不静默强转）"}
+        stripped = changelog_raw.strip()
+        # 占位符判定：仅认 spec 示例整串原文（夜编照抄未填形态）。不用通用
+        # 尖括号正则——它会把「<新增规则X，取代 123>」单行真记录吞掉且恰好
+        # 落在软提醒不覆盖的 scheduled 通道（有害方向）；自造尖括号串当真记录
+        # 落库是无害侧（素材包子节可见），轮 2 对抗裁决
+        if stripped and stripped not in _CHANGELOG_SPEC_PLACEHOLDERS:
+            changelog_md = stripped
+    body, tail, tail_atx, residual = store.split_changelog(prompt_md)
+    if tail is not None:
+        if not body.strip():
+            return {"ok": False, "error": "invalid_input", "field": "prompt_md",
+                    "reason": "剥除文末「版本间变更」节后正文为空——产物只有变更记录没有规则"}
+        _tail_chars = len(tail)
+        _tail_atx_hint = ("；注意节内含其他 ATX 标题，可能有正文被一并并入/丢弃，"
+                          "请人工核对" if tail_atx else "")
+        if changelog_md:
+            _hint = ("——正文节远长于参数，请人工核对归因是否丢失"
+                     if _tail_chars > 2 * len(changelog_md) and _tail_chars > 500 else "")
+            changelog_warnings.append(
+                f"[变更记录] 正文文末「版本间变更」节（{_tail_chars} 字符）已丢弃，"
+                f"以 changelog_md 参数（{len(changelog_md)} 字符）为准{_hint}{_tail_atx_hint}")
+        else:
+            changelog_md = tail
+            changelog_warnings.append(
+                f"[变更记录] 正文文末「版本间变更」节（{_tail_chars} 字符）已自动并入 "
+                f"changelog_md——旧契约兼容通道，下次请直接传 changelog_md 参数"
+                f"{_tail_atx_hint}")
+    if residual:
+        changelog_warnings.append(
+            "[变更记录] 正文中间仍有行首「版本间变更」标题，未自动处置——请人工核对"
+            "（机器不拦防误吃正文）")
+    else:
+        _loose, _fenced = _changelog_residue_lines(body)
+        if _loose:
+            _snippet = _loose.strip()[:40]
+            changelog_warnings.append(
+                "[变更记录] 正文残留疑似变更记录的非标题形态（"
+                f"{_snippet}{'…' if len(_snippet) >= 40 else ''}）——未自动切，请人工核对")
+        if _fenced:
+            changelog_warnings.append(
+                "[变更记录] 正文代码围栏内含「版本间变更」标题——围栏内不自动处置，"
+                "请人工清理（变更记录走 changelog_md 参数，不进正文）")
+    prompt_md = body
+    if len(changelog_md) > _CHANGELOG_MAX_CHARS:
+        # 帽量并轨后最终值；超帽 warning 照常落版不硬拒——硬拒=invalid_input
+        # 不进 nightly_rejected，旧契约宿主夜夜空转无自愈出口（轮 2 B P2 论证）
+        changelog_warnings.append(
+            f"[变更记录] changelog_md {len(changelog_md)} 字符超 {_CHANGELOG_MAX_CHARS} 帽"
+            "——照常落版，请下次编译压缩")
     # 灾难帽按 kind：persona/画像共用 100000；个人偏好层 20000——它的成本乘在
     # 所有任务上（v0.8.0；2000 软预算仍只靠编译规则，机器不拦）。v0.9 项目规矩
     # 20000 同档（每项目产物只乘在该项目任务上，量级同 glb；owner 拍板③ 2000
@@ -615,7 +719,8 @@ def _action_submit(data: dict) -> dict:
         rec = store.create_version(conn, code,
                                    prompt_md,
                                    source_ids,
-                                   model=str(data.get("model") or ""))
+                                   model=str(data.get("model") or ""),
+                                   changelog_md=changelog_md)
         if store.consumes_evidence(code):
             # v0.8.0：真类型 + 个人偏好层都消耗证据（R1 实证：此前 `==WORK_TYPE`
             # 字面门会让 glb 永不消耗→次晚起每夜 no_new_evidence 拒）
@@ -627,6 +732,7 @@ def _action_submit(data: dict) -> dict:
         conn.close()
     rec["ok"] = True
     rec["supersedes"] = rec.pop("superseded_version")  # 落版即裁决：本版取代的旧 active 版本
+    rec["changelog_chars"] = len(changelog_md)  # v0.9.2 变更记录观测面（不计入正文预算）
     is_profile = store.classify_code(code) == store.CODE_KIND_AUDIENCE_PROFILE  # 第三语义，禁改谓词
     is_glb = code == store.GLOBAL_CODE
     if is_profile:
@@ -652,6 +758,18 @@ def _action_submit(data: dict) -> dict:
     if gate_warnings:
         # G3/G4 证据覆盖警告（两 origin 同出；信息含原 leftover/aud 吸收数口径）
         rec.setdefault("warnings", []).extend(gate_warnings)
+    if changelog_warnings:
+        # v0.9.2 变更记录通道 warning（并轨/双带/超帽/残留）——公共组装段，
+        # glb/proj 提前 return 与 scheduled 成功路径都可达
+        rec.setdefault("warnings", []).extend(changelog_warnings)
+    if (origin != "scheduled" and rec.get("supersedes") is not None
+            and not changelog_md):
+        # v0.9.2 交互软提醒（owner 拍板③）：重编未附变更记录→归因链断；首版
+        # （supersedes=None）无链可断不提醒；scheduled 由夜编 spec 教传参不提醒
+        # （病态 TEXT active 行 supersedes=None → 仅漏发不误发）
+        rec.setdefault("warnings", []).append(
+            "[变更记录] 本次未附变更记录（changelog_md），上一版归因链在本版将断——"
+            "如无语义变更可忽略")
     _clear_nightly_reject(code)  # 成功落版（任意 origin）即清被拒计数（人工重出出口）
     flow.ensure_schema()
     # v0.7.6 WS3a：清 stale 前回查正文 src（scheduled 残留已在落版前拒绝；

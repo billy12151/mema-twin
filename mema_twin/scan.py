@@ -130,7 +130,8 @@ SCHEDULED_TASKS_SPEC: dict = {
                                  "严格按素材包编译规则"
                                  "产出新版：素材为该类型全部在世证据（全量投影），与旧版本冲突以"
                                  "新证据为准（先判断关系：收窄/特例合成一条带条件的规则，否定才"
-                                 "取新），含义稳定表达自由，文末按变更分级列出版本间变更；"
+                                 "取新），含义稳定表达自由，变更分级记录写进 submit 的 "
+                                 "changelog_md 参数（不进正文，语义变更逐条归因到证据 id）；"
                                  "保守封套：无证据动机时不做整体重组（吸收新证据、剔除作废条款、"
                                  "预算合并照做），大重组留给用户在场的交互式编译；按编译规则"
                                  "剔除工具用法条款、拆半（通用写法保留、本次业务口径与项目特有"
@@ -142,9 +143,12 @@ SCHEDULED_TASKS_SPEC: dict = {
                                  "素材包规则四步压缩（同源合并→剔被覆盖→示例外置）")},
                 {"tool": "twin", "action": "submit",
                  "data": {"work_type": "<同 compile 的 code>", "prompt_md": "<编译产物>",
+                          "changelog_md": "<分级变更记录，归因到证据 id>",
                           "source_memory_ids": "<compile 响应 source_ids_suggested 原样复制>",
                           "origin": "scheduled"},
-                 "instruction": ("source_memory_ids 直接复制 compile 响应的 "
+                 "instruction": ("changelog_md 传变更分级记录（语义变更逐条归因到证据 id 或"
+                                 "预算要求，纯表达/结构优化标记即可；不进 prompt_md 正文）；"
+                                 "source_memory_ids 直接复制 compile 响应的 "
                                  "source_ids_suggested（v0.6 起无需解析素材包正文；"
                                  "glb 同款——个人偏好层「判为不入」的证据 id 也必须"
                                  "照抄在 source_ids 里并列入晨报建议作废，漏列会让它"
@@ -156,15 +160,17 @@ SCHEDULED_TASKS_SPEC: dict = {
                                  "过门改产物（被拒时 active 未变、证据未消耗，次晚自动重试，"
                                  "连续被拒会在 status 的 nightly_rejected 累计）；"
                                  "响应 warnings 里的 [验证门:工具条款残留]/[验证门:工具条款"
-                                 "提醒] 不是拒绝，照常落版：前者对应的参数片段按编译规则"
-                                 "第 12 条在后续版本剔除，后者只是链接/内部域名提示；"
+                                 "提醒]/[变更记录] 不是拒绝，照常落版：前者对应的参数片段按编译规则"
+                                 "在后续版本剔除，[验证门:工具条款提醒] 只是链接/内部域名提示，"
+                                 "[变更记录] 是旧契约正文节自动并入/双带丢弃/超帽/残留提示"
+                                 "（照常落版，下次按提示传 changelog_md）；"
                                  "结束输出各类型前后版本号与吸收证据数、每个重编 persona 的"
-                                 "顶层条数前后变化、「版本间变更」里的「转 playbook / 技能"
+                                 "顶层条数前后变化、变更记录（changelog_md）里的「转 playbook / 技能"
                                  "文档候选」清单（只汇总不安置）、晨报「建议作废」清单"
                                  "（通篇业务口径的证据、被同源合并完全覆盖的证据、被新证据"
                                  "取代的旧证据、纯工具条款证据、拆半后丢弃的业务口径半句："
                                  "memory_id + 一句理由，只汇总不安置；同一旧证据同时出现在"
-                                 "「版本间变更」取代注明与本清单属预期，前者是归因记录、后者"
+                                 "变更记录取代注明与本清单属预期，前者是归因记录、后者"
                                  "是行动清单）并以 submit 的 cull_suggestions 参数传回"
                                  "落库（缺席=保留现存清单，显式传才替换）；收尾汇总照列，"
                                  "另附 status.cull_suggestions 待裁与 over_budget 行各一句，"
@@ -181,9 +187,11 @@ SCHEDULED_TASKS_SPEC: dict = {
                                  "同款）；两个信号皆空则跳过本支线")},
                 {"tool": "twin", "action": "submit",
                  "data": {"work_type": "<proj-裸码>", "prompt_md": "<项目规矩产物>",
+                          "changelog_md": "<分级变更记录，归因到证据 id>",
                           "source_memory_ids": "<项目 compile 响应 source_ids_suggested 原样复制>",
                           "origin": "scheduled"},
                  "instruction": ("项目规矩 submit 用 work_type=\"proj-<裸码>\"；"
+                                 "changelog_md 传变更分级记录（同工种口径，不进正文）；"
                                  "source_memory_ids 复制 compile 响应的 "
                                  "source_ids_suggested；origin=scheduled 必传；"
                                  "可能被拒 validation_failed/no_new_evidence——同工种口径"
@@ -195,9 +203,11 @@ SCHEDULED_TASKS_SPEC: dict = {
                                  "按画像规则写出受众画像")},
                 {"tool": "twin", "action": "submit",
                  "data": {"work_type": "<aud-{受众}>", "prompt_md": "<画像产物>",
+                          "changelog_md": "<分级变更记录，归因到证据 id>",
                           "source_memory_ids": "<画像 compile 响应 source_ids_suggested 原样复制>",
                           "origin": "scheduled"},
                  "instruction": ("受众画像 submit 用 work_type=\"aud-{audience}\"、"
+                                 "changelog_md 传变更分级记录（同工种口径，不进正文）、"
                                  "source_memory_ids 复制画像 compile 响应的 "
                                  "source_ids_suggested（集合相等才免警告："
                                  "多报/漏报/混入他受众 id 只警告不拦，次晚自愈）；"

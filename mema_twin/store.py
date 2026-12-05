@@ -179,6 +179,60 @@ def _strip_fenced_blocks(text: str) -> str:
     return "\n".join(kept)
 
 
+_CHANGELOG_HEADING_RE = re.compile(
+    r"^[ \t]{0,3}#{1,6}[ \t]*版本间变更(?:[ \t]*[:：].*)?$")
+_ATX_ANY_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]*\S")
+
+
+def split_changelog(text: str) -> tuple[str, str | None, bool, bool]:
+    """切文末「版本间变更」节（v0.9.2：变更记录出正文，changelog_md 独立列）。
+
+    单遍原文行 + 围栏状态机定位，按**原文行号**切——不复用 _strip_fenced_blocks
+    的返回值定位（它丢弃围栏行后 re-join，行号漂移，按下标切会切错位置静默腐化
+    body/tail，轮 2 评审 P1）。标题正则：裸标题/全角半角冒号副题皆命中，「版本间
+    变更与说明」类复合标题不误配（可选组要求冒号领起）；行首缩进 ≤3（4+ 空格是
+    代码块）；裸行/加粗形态不切（防误吃正文散文）。
+
+    返回 (body, changelog | None, tail_has_atx, body_residual_heading)：
+    - changelog：最后一个非围栏命中标题行到文末（strip；为空回落标题行本身，
+      防二次迁移条件重开）；无命中 → (原文 rstrip, None, False, False)。
+    - tail_has_atx：切出的 tail 内仍含行首 ATX 行（含围栏内示例）——迁移据此
+      跳过写库记人工清单（防吞 mid-body 正文）。
+    - body_residual_heading：剥节后正文仍含非围栏命中标题行（更早一节）——
+      submit 据此 warning 人工核对，机器不拦（防误吃正文）。"""
+    lines = (text or "").splitlines()
+    kept_hits: list[tuple[int, bool]] = []  # (原文行号, 是否命中标题)，仅保留行
+    fence_len = 0
+    fence_char = ""
+    for idx, ln in enumerate(lines):
+        m = _FENCE_LINE_RE.match(ln)
+        if m:
+            marker = m.group(1)
+            if fence_len == 0:
+                fence_len, fence_char = len(marker), marker[0]
+            elif marker[0] == fence_char and len(marker) >= fence_len:
+                fence_len, fence_char = 0, ""
+            continue  # 开/闭栏行与栏内伪围栏行都不参与标题匹配
+        if fence_len > 0:
+            continue  # 栏内行
+        kept_hits.append((idx, bool(_CHANGELOG_HEADING_RE.match(ln))))
+    last_hit = None
+    for idx, hit in kept_hits:
+        if hit:
+            last_hit = idx
+    if last_hit is None:
+        # 无节文本原样返回（不 rstrip——submit 把返回值整体当 prompt_md 落库，
+        # 无节产物一个字符都不能动）
+        return text or "", None, False, False
+    tail_has_atx = any(_ATX_ANY_RE.match(ln) for ln in lines[last_hit + 1:])
+    body_residual = any(hit for idx, hit in kept_hits if idx < last_hit)
+    changelog = "\n".join(lines[last_hit:]).strip()
+    if not changelog:
+        changelog = lines[last_hit].strip()
+    body = "\n".join(lines[:last_hit]).rstrip()
+    return body, changelog, tail_has_atx, body_residual
+
+
 def extract_src_ids(text: str) -> set[int]:
     """抽正文 `<!-- src: N -->` 溯源标注 id 集（v0.7.6 WS3a 单点：G5 警告、
     void 跨类型传导、submit 落版回查三处共用此实现，禁两份）。多 id 逗号形态
@@ -196,7 +250,8 @@ def extract_src_ids(text: str) -> set[int]:
 
 
 def create_version(conn: sqlite3.Connection, work_type: str,
-                   prompt_md: str, source_memory_ids: list, model: str = "") -> dict:
+                   prompt_md: str, source_memory_ids: list, model: str = "",
+                   changelog_md: str = "") -> dict:
     if not (prompt_md or "").strip():
         raise ValueError("prompt_md must not be empty")
     aud_code = split_audience_profile(work_type)
@@ -246,9 +301,10 @@ def create_version(conn: sqlite3.Connection, work_type: str,
         try:
             conn.execute(
                 "INSERT INTO twin_prompt_versions"
-                "(work_type, version, prompt_md, source_memory_ids, model, status, evidence_count, created_at, activated_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?)",
-                (work_type, version, prompt_md, json.dumps(ids), model or "",
+                "(work_type, version, prompt_md, changelog_md, source_memory_ids, model, status, evidence_count, created_at, activated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (work_type, version, prompt_md, changelog_md or "",
+                 json.dumps(ids), model or "",
                  "active", len(ids), ts, ts),
             )
             break

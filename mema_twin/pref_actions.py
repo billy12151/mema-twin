@@ -1062,6 +1062,12 @@ def _action_get(data: dict) -> dict:
             "hint": "尚无编译版个人偏好；owner 说「这是我对所有产出的偏好」时 "
                     "twin(action=\"write\", data={\"scope\": \"global\"}) 沉淀，"
                     "积累后 compile(work_type=\"glb\") 生成 v1"}
+        if rec:
+            # v0.9.2（mema #1816）：active 读=执行态（纯正文，不带变更记录——
+            # get 是上下文压缩/跨会话取回口，与注入面同口径）；version=N 审计
+            # 读保留。pop 带默认值：镜像降级手搓 dict 无该键
+            if version is None:
+                out.pop("changelog_md", None)
         if rec and version is None:
             out["global_rules_note"] = templates.GLOBAL_RULES_NOTE
         if version is None:
@@ -1083,6 +1089,9 @@ def _action_get(data: dict) -> dict:
                                "按其执行；积累后可 twin(action=\"compile\") 生成 v1")
         return out
     out = {"ok": True, **rec}
+    if version is None:
+        # v0.9.2：active 读=执行态纯正文（同 glb 分支口径）；version=N 审计读保留
+        out.pop("changelog_md", None)
     if not is_aud and version is None:
         # 同上：active 读取附未编译增补（本地自取，软失败不阻断全文返回）；
         # 不注 _fallback_payload——读通道与执行通道的有意不对称（方案 §1.3）
@@ -1144,8 +1153,12 @@ def _get_project(proj_name: str, data: dict) -> dict:
     out: dict = {"ok": True, "work_type": code, "project": hit["code"],
                  "project_zh": hit["label_zh"]}
     if rec:
-        out.update({k: rec[k] for k in ("version", "prompt_md", "source_memory_ids",
-                                        "status") if k in rec.keys()})
+        # v0.9.2：显式键组本就不含 changelog_md（active 读=执行态纯正文）；
+        # version=N 审计读追加该键（项目通道的变更记录可见面）
+        keys = ("version", "prompt_md", "source_memory_ids", "status")
+        if version is not None:
+            keys = keys + ("changelog_md",)
+        out.update({k: rec[k] for k in keys if k in rec.keys()})
         if version is None:
             out["project_rules_version"] = _version_int_or_none(rec.get("version"))
             out.update(task_actions._project_stale_notice(

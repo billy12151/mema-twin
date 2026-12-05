@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS twin_prompt_versions(
   work_type TEXT NOT NULL,
   version INTEGER NOT NULL,
   prompt_md TEXT NOT NULL,
+  changelog_md TEXT NOT NULL DEFAULT '',
   source_memory_ids TEXT NOT NULL DEFAULT '[]',
   model TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'active',
@@ -373,8 +374,185 @@ def _migrate(conn: sqlite3.Connection, key: str) -> None:
         except sqlite3.OperationalError as e:
             # 只读库/锁超时：回填不是迁移的必要条件，记日志后下个进程再试
             print(f"twin_evidence client backfill skipped: {e}", file=sys.stderr)
+    # v0.9.2 变更记录出正文（mema #1816）：twin_prompt_versions 加 changelog_md
+    # 列，存量行文末「版本间变更」节切出回填——prompt_md 从此是纯注入面（预算
+    # 口径、task_start/get 注入自动变纯）。方案 docs/mema-twin-v0.9.2-changelog-
+    # out-of-body-方案.md（轮 1 三线 + 轮 2 两线对抗评审定稿）。
+    pv_cols = {r["name"] for r in conn.execute(
+        "PRAGMA table_info(twin_prompt_versions)")}
+    if "changelog_md" not in pv_cols:
+        try:
+            conn.execute(
+                "ALTER TABLE twin_prompt_versions ADD COLUMN changelog_md TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError as e:
+            # 首连竞窗（同上方 ev_cols 先例）：后到者吞 duplicate column
+            if "duplicate column" not in str(e).lower():
+                raise
+    if "changelog_md" in {r["name"] for r in conn.execute(
+            "PRAGMA table_info(twin_prompt_versions)")}:
+        _backfill_changelog(conn)
     conn.commit()
     _migrated.add(key)
+    # 镜像重写在 commit + 记账之后：孤儿检查里 db.connect() 的内层 _migrate
+    # 被上方 _migrated 记账短路，不会递归。
+    _rewrite_migration_mirrors()
+
+
+def _backfill_changelog(conn: sqlite3.Connection) -> None:
+    """存量「版本间变更」节回填（v0.9.2）：切分幂等（changelog_md='' 且 split
+    出非 None tail 才动）。tail 含其他 ATX 标题（tail_has_atx，防吞 mid-body
+    正文）、正文剥空、正文残留更早一节（residual——切走末节会留游离节在注入
+    面，实施轮 2 P2）的行一律跳过 + stderr 记人工核对清单——每次进程启动重跑
+    会重复记账，属预期（迁移段进程内记账，幂等且便宜）。镜像重写在 commit 后
+    由 _rewrite_migration_mirrors 按内容命中派生（不依赖本次 delta——崩溃重入
+    后 delta 为空仍能补写镜像）。"""
+    from . import store  # 延迟导入防环（store 顶层 import db）
+    changed = 0
+    for row in conn.execute(
+            "SELECT id, prompt_md, changelog_md FROM twin_prompt_versions").fetchall():
+        if (row["changelog_md"] or "").strip():
+            continue
+        try:
+            body, tail, tail_atx, residual = store.split_changelog(row["prompt_md"] or "")
+        except Exception as e:  # 单行脏数据不 brick 首连，下个进程自愈
+            print(f"changelog backfill split failed id={row['id']}: {e}", file=sys.stderr)
+            continue
+        if tail is None or not body.strip() or tail_atx or residual:
+            if tail is not None and (tail_atx or not body.strip() or residual):
+                print(f"changelog backfill skipped id={row['id']} "
+                      f"(tail_has_atx={tail_atx}, body_empty={not body.strip()}, "
+                      f"residual={residual})——请人工核对",
+                      file=sys.stderr)
+            continue
+        try:
+            conn.execute(
+                "UPDATE twin_prompt_versions SET prompt_md=?, changelog_md=? WHERE id=?",
+                (body, tail, row["id"]))
+            changed += 1
+        except sqlite3.OperationalError as e:
+            print(f"changelog backfill update skipped id={row['id']}: {e}", file=sys.stderr)
+    if changed:
+        print(f"changelog backfill: {changed} rows split into changelog_md", file=sys.stderr)
+
+
+def _mirror_dir_known_and_has_row(conn: sqlite3.Connection, wt: str) -> tuple[bool, bool]:
+    """镜像目录处理前提（实施轮 2）：wt 是已知码（glb / aud- 命中受众清单 /
+    proj- 命中项目清单 / 已知工种）且该码在版本表有行。未知码目录（人工备份
+    backup_2026 类、白名单前历史遗留 CJK 码）一律不碰——备份文件不是镜像，
+    削了 tail 无 sidecar 即丢史。"""
+    from . import store  # 延迟导入防环
+    aud = store.split_audience_profile(wt)
+    proj = store.split_project(wt)
+    if wt == store.GLOBAL_CODE:
+        known = True
+    elif aud is not None:
+        known = store._is_known_audience(conn, aud)
+    elif proj is not None:
+        known = store._is_known_project(conn, proj)
+    else:
+        known = store.is_known_work_type(conn, wt)
+    if not known:
+        return False, False
+    has_row = conn.execute(
+        "SELECT 1 FROM twin_prompt_versions WHERE work_type=? LIMIT 1",
+        (wt,)).fetchone() is not None
+    return True, has_row
+
+
+def _rewrite_migration_mirrors() -> None:
+    """迁移镜像重写（v0.9.2，commit 成功后调用——先例 store.create_version
+    先提交后写镜像，防 commit 失败 DB 回滚而镜像已瘦身的口径分裂）。
+
+    重写集按**内容命中**派生，不依赖本次回填 delta（轮 2 P1：commit 后写镜像
+    前崩溃 → 重跑 delta 为空 → 含节镜像永不补写）。处理前提：已知码目录
+    （_mirror_dir_known_and_has_row——backup 类 ASCII 人工备份目录不碰）。孤儿
+    目录（无 DB 行，恢复路径下镜像是归因史唯一载体）只处理 active.md：tail 落
+    sidecar changelog.md（同 tail 幂等）后瘦身，v{n}.md 历史镜像整体跳过——
+    tail 无处可落不硬切（宁可不纯不丢史，实施轮 2 P2）。有行目录全部 *.md 按
+    内容重写；residual（正文含更早一节）与 tail_atx/body 空一样跳过+stderr，
+    防渐进侵蚀（每启动再切一刀，实施轮 2 P1）。sidecar 读失败/写失败跳过该
+    镜像。读侧与遍历 (OSError, UnicodeDecodeError) 跳过——不得 brick 首连。"""
+    from . import store  # 延迟导入防环
+    root = store.prompts_dir()
+    try:
+        entries = list(root.iterdir()) if root.exists() else []
+    except OSError as e:
+        print(f"changelog mirror rewrite skipped (root unreadable): {e}", file=sys.stderr)
+        return
+    for d in entries:
+        # 廉价预过滤：隐藏/杂散项与非法 code 形态直接不碰（is_dir 也可能因坏
+        # 符号链接抛 OSError，同口径吞——实施轮 2 P3）
+        try:
+            if (not d.is_dir() or d.name.startswith(".")
+                    or not _CODE_RE.match(d.name)):
+                continue
+            md_files = sorted(d.glob("*.md"))
+        except OSError as e:
+            print(f"changelog mirror rewrite skipped {d}: {e}", file=sys.stderr)
+            continue
+        wt = d.name
+        active_md = d / "active.md"
+        try:
+            conn = connect()
+            try:
+                known, has_row = _mirror_dir_known_and_has_row(conn, wt)
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            print(f"changelog mirror rewrite skipped {wt}: {e}", file=sys.stderr)
+            continue
+        if not known:
+            print(f"changelog mirror rewrite skipped {d}"
+                  "（非已知码目录——人工备份/遗留目录不碰）", file=sys.stderr)
+            continue
+        if not has_row:
+            # 孤儿目录：仅 active.md 走 sidecar 保史；v{n}.md 整体跳过
+            others = [f for f in md_files
+                      if f.name not in ("active.md", "changelog.md")]
+            if others:
+                print(f"changelog mirror rewrite skipped {d} 的 {len(others)} 个"
+                      "历史版镜像（孤儿目录 tail 无处落，宁可不纯不丢史）",
+                      file=sys.stderr)
+            md_files = [f for f in md_files if f == active_md]
+        for f in md_files:
+            if f.name == "changelog.md":
+                continue  # 孤儿 tail 的 sidecar 自身不参与重写
+            try:
+                content = f.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as e:
+                print(f"changelog mirror rewrite read skipped {f}: {e}", file=sys.stderr)
+                continue
+            body, tail, tail_atx, residual = store.split_changelog(content)
+            if tail is None or not body.strip() or tail_atx or residual:
+                if tail is not None and (tail_atx or not body.strip() or residual):
+                    print(f"changelog mirror rewrite skipped {f} "
+                          f"(tail_has_atx={tail_atx}, body_empty={not body.strip()}, "
+                          f"residual={residual})——请人工核对",
+                          file=sys.stderr)
+                continue
+            if f == active_md and not has_row:
+                sidecar = d / "changelog.md"
+                try:
+                    existing = sidecar.read_text(encoding="utf-8") if sidecar.exists() else ""
+                except (OSError, UnicodeDecodeError) as e:
+                    # 读失败与写失败同口径：跳过重写，不置空覆写丢史
+                    print(f"changelog sidecar read failed {sidecar}: {e}"
+                          "——镜像暂不重写（宁可不纯不丢史）", file=sys.stderr)
+                    continue
+                if tail in existing:
+                    pass  # 幂等：上次已保过同段 tail（active.md 上次重写失败的重扫）
+                else:
+                    try:
+                        store._atomic_write(
+                            sidecar, (existing + ("\n" if existing else "")) + tail)
+                    except OSError as e:
+                        print(f"changelog sidecar write failed {sidecar}: {e}"
+                              "——镜像暂不重写（宁可不纯不丢史）", file=sys.stderr)
+                        continue
+            try:
+                store._atomic_write(f, body + "\n")
+            except OSError as e:
+                print(f"changelog mirror rewrite write failed {f}: {e}", file=sys.stderr)
 
 
 def _seed_types(conn: sqlite3.Connection) -> None:

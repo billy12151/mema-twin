@@ -137,11 +137,15 @@ _HELP_ENTRIES: dict[str, str] = {
                "level/kinds/snippets，素材包对应证据行尾有 <!-- tool-flag --> 标记）"
                "——参数片段不进 persona，按编译规则拆半；链接只是提醒。",
     "submit": "提交编译产物落版本并写文件镜像。必填 work_type/prompt_md"
-              "（≤100000 字符；glb 个人偏好层 ≤20000）；"
+              "（≤100000 字符；glb 个人偏好层 ≤20000；纯正文，不含「版本间变更」节）；"
               "建议带 source_memory_ids（从 compile 响应 source_ids_suggested 复制——"
               "不是 evidence_ids，后者缺缺正文 skipped 行，漏列会以增补形式永久注入）"
               "与 model。"
-              "返回 supersedes（被取代的旧 active 版本）；"
+              "可选 changelog_md（0.9.2 变更分级记录：语义变更逐条归因到证据 id 或"
+              "预算要求，纯表达/结构优化标记即可；不占正文预算、不注入执行任务，"
+              "≤20000 超帽警告照常落版；示例占位符整串原样视为未传；旧契约写在"
+              "正文文末的节会被自动并入本列并回执提醒）。"
+              "返回 supersedes（被取代的旧 active 版本）与 changelog_chars；"
               "夜间定时任务落版必传 origin=scheduled（其余场景不要传），落版前过验证门"
               "（素材回声/分区标题未过拒绝且 active 不变、证据不动；无新证据可吸收时空转阻尼"
               "拒绝落版——两者都会在 status 的 nightly_rejected 累计显示）；交互式 submit "
@@ -446,8 +450,8 @@ _ACTION_KEYS: dict[str, frozenset[str]] = {
                         "project", "subject", "tags", "source_ref", "task_id", "client"}),
     "status": frozenset({"client"}),
     "compile": frozenset({"work_type", "client"}),
-    "submit": frozenset({"work_type", "prompt_md", "source_memory_ids", "model",
-                         "origin", "cull_suggestions", "client"}),
+    "submit": frozenset({"work_type", "prompt_md", "changelog_md", "source_memory_ids",
+                         "model", "origin", "cull_suggestions", "client"}),
     "rollback": frozenset({"work_type", "version", "client"}),
     "get": frozenset({"work_type", "project", "version", "client"}),
     "taxonomy": frozenset({"kind", "compact", "client"}),
